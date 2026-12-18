@@ -1,7 +1,7 @@
 {
   "name": "mcp-fsck",
   "version": "0.3.0",
-  "description": "Integrity check for MCP server configs — audits Claude, Cursor, VS Code, Windsurf, Zed, Codex, Gemini and JetBrains/Cline/Roo agent configurations for secrets, injection-prone args, tool poisoning and dangerous capability combinations.",
+  "description": "Integrity check for MCP server configs: audits Claude, Cursor, VS Code, Windsurf, Zed, Codex, Gemini and JetBrains/Cline/Roo agent configurations for secrets, injection-prone args, tool poisoning and dangerous capability combinations.",
   "type": "module",
   "license": "MIT",
   "author": "chsxthwik",
@@ -22,7 +22,7 @@
     "ai-agents"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18.0"
   },
   "bin": {
     "mcp-fsck": "dist/cli.js"
@@ -40,21 +40,18 @@
     "pretest": "npm run build"
   },
   "dependencies": {
-    "commander": "^14.0.0",
+    "commander": "^15.1.0",
     "picocolors": "^1.1.1",
-    "zod": "^4.1.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
-    "tsup": "^8.5.0",
-    "typescript": "^5.9.2",
-    "vitest": "^5.1.0"
+    "@types/node": "^26.6.12",
+    "tsup": "^9.0.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
   "homepage": "https://github.com/chsxthwik/MCP-FSCK#readme",
   "bugs": {
     "url": "https://github.com/chsxthwik/MCP-FSCK/issues"
-  },
-  "overrides": {
-    "esbuild": "^0.28.1"
   }
 }

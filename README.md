@@ -4,7 +4,7 @@
 <a href="https://github.com/chsxthwik/MCP-FSCK/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/chsxthwik/MCP-FSCK/actions/workflows/ci.yml/badge.svg"></a>
 <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/chsxthwik/MCP-FSCK"></a>
 <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-strict-3178c6">
-<img alt="Node 20+" src="https://img.shields.io/badge/node-%E2%89%A520-339933">
+<img alt="Node 22.18+" src="https://img.shields.io/badge/node-%E2%89%A522.18-339933">
 <a href="https://github.com/chsxthwik/MCP-FSCK/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/chsxthwik/MCP-FSCK"></a>
 </p>
 
@@ -16,7 +16,7 @@ It is for people who run Claude, Cursor, VS Code, Windsurf, Zed, Codex, Gemini C
 
 ## Install
 
-mcp-fsck requires Node.js 18 or newer (`engines` in `package.json`). It is not published on the npm registry. Install it from a checkout of this repository. The commands below were run here with Node.js v22.14.0 and npm 10.9.9:
+mcp-fsck requires Node.js 22.18 or newer (`engines` in `package.json`). It is not published on the npm registry. Install it from a checkout of this repository. The commands below were run here with Node.js v22.23.2 and npm 10.9.8:
 
 ```bash
 npm install
@@ -279,7 +279,7 @@ An entry matches when every field it sets matches. `rule` is an exact rule id. `
 
 ## CI and SARIF
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run build`, and `npm test` on Node.js 18, 20, and 22.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run build`, and `npm test` on Node.js 22, 24, and 26.
 
 [`.github/workflows/mcp-fsck.yml`](.github/workflows/mcp-fsck.yml) builds the CLI and runs the two scans below. The clean example must pass the high gate. The risky example is written as SARIF with the gate off so the upload still happens, then [github/codeql-action/upload-sarif@v3](https://github.com/github/codeql-action) sends it to [GitHub code scanning](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file). The same two scans were run locally; the SARIF file was written under `/tmp` so it stayed out of the tree:
 
