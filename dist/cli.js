@@ -1052,7 +1052,7 @@ function looksLikeServer(value) {
 }
 function serverMaps(root) {
   const maps = [];
-  for (const key of ["mcpServers", "servers", "context_servers", "mcp_servers"]) {
+  for (const key of ["mcpServers", "servers", "context_servers", "mcp_servers", "amp.mcpServers"]) {
     if (root[key] !== void 0 && root[key] !== null) maps.push({ map: root[key], key });
   }
   const mcp = root["mcp"];
@@ -1206,6 +1206,47 @@ function projectSearchDirs(start) {
   }
   return dirs;
 }
+function childDirs(dir) {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name));
+  } catch {
+    return [];
+  }
+}
+function jsonFilesIn(dir) {
+  try {
+    return readdirSync(dir).filter((name) => name.endsWith(".json")).sort().map((name) => join(dir, name));
+  } catch {
+    return [];
+  }
+}
+function installPaths(node, depth = 0) {
+  if (node === null || typeof node !== "object" || depth > 6) return [];
+  return Object.entries(node).flatMap(([key, value]) => key === "installPath" && typeof value === "string" ? [value] : installPaths(value, depth + 1));
+}
+function claudePluginPaths() {
+  const roots = [process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR, process.env.CLAUDE_CONFIG_DIR && join(process.env.CLAUDE_CONFIG_DIR, "plugins"), join(homedir2(), ".claude", "plugins")];
+  const down = (dirs, levels) => levels === 0 ? dirs : down(dirs.flatMap(childDirs), levels - 1);
+  const plugins = roots.flatMap((root) => {
+    if (!root) return [];
+    let installed;
+    try {
+      installed = installPaths(parseTolerantJson(readFileSync2(join(root, "installed_plugins.json"), "utf8")));
+    } catch {
+      installed = down([join(root, "cache")], 3);
+    }
+    return [...installed, ...down([join(root, "synced")], 2)];
+  });
+  return plugins.flatMap((dir) => [join(dir, ".mcp.json"), join(dir, ".claude-plugin", "plugin.json")]);
+}
+function manifestListsServers(path) {
+  try {
+    const manifest = parseTolerantJson(readFileSync2(path, "utf8"));
+    return typeof manifest?.mcpServers === "object" && manifest.mcpServers !== null;
+  } catch {
+    return false;
+  }
+}
 function projectCandidates(dir) {
   return [
     { client: "claude-code-project", paths: [join(dir, ".mcp.json")] },
@@ -1216,12 +1257,23 @@ function projectCandidates(dir) {
     { client: "opencode-project", paths: [join(dir, "opencode.json"), join(dir, "opencode.jsonc")] },
     { client: "junie-project", paths: [join(dir, ".junie", "mcp", "mcp.json")] },
     { client: "amazon-q-project", paths: [join(dir, ".amazonq", "mcp.json")] },
-    { client: "zed-project", paths: [join(dir, ".zed", "settings.json")] }
+    { client: "zed-project", paths: [join(dir, ".zed", "settings.json")] },
+    { client: "kiro-project", paths: [join(dir, ".kiro", "settings", "mcp.json")] },
+    { client: "antigravity-project", paths: [join(dir, ".agents", "mcp_config.json")] },
+    { client: "qwen-code", paths: [join(dir, ".qwen", "settings.json")] },
+    { client: "amp-project", paths: [join(dir, ".amp", "settings.json"), join(dir, ".amp", "settings.jsonc")] },
+    { client: "crush-project", paths: [join(dir, ".crush.json"), join(dir, "crush.json")] },
+    { client: "factory-project", paths: [join(dir, ".factory", "mcp.json")] },
+    { client: "continue-project", paths: jsonFilesIn(join(dir, ".continue", "mcpServers")) },
+    { client: "augment-project", paths: [join(dir, ".augment", "settings.json"), join(dir, ".augment", "settings.local.json")] },
+    { client: "trae-project", paths: [join(dir, ".trae", "mcp.json")] },
+    { client: "visual-studio-project", paths: [join(dir, ".vs", "mcp.json")] }
   ];
 }
 function userCandidates() {
   const home = homedir2();
-  const opencode = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "opencode");
+  const xdg = process.env.XDG_CONFIG_HOME ?? join(home, ".config");
+  const opencode = join(xdg, "opencode");
   return [
     { client: "claude-desktop", paths: [claudeDesktopPath()] },
     { client: "claude-code", paths: claudeCodePaths() },
@@ -1236,6 +1288,16 @@ function userCandidates() {
     { client: "amazon-q", paths: [join(home, ".aws", "amazonq", "mcp.json")] },
     { client: "lm-studio", paths: [join(home, ".lmstudio", "mcp.json")] },
     { client: "zed", paths: zedSettingsPaths() },
+    { client: "kiro", paths: [join(home, ".kiro", "settings", "mcp.json")] },
+    { client: "antigravity", paths: [join(home, ".gemini", "config", "mcp_config.json")] },
+    { client: "qwen-code", paths: [join(process.env.QWEN_HOME ?? join(home, ".qwen"), "settings.json")] },
+    { client: "amp", paths: [join(home, ".config", "amp", "settings.json"), join(home, ".config", "amp", "settings.jsonc")] },
+    { client: "crush", paths: [join(xdg, "crush", "crush.json")] },
+    { client: "factory", paths: [join(home, ".factory", "mcp.json")] },
+    { client: "continue", paths: jsonFilesIn(join(home, ".continue", "mcpServers")) },
+    { client: "augment", paths: [join(home, ".augment", "settings.json")] },
+    { client: "visual-studio", paths: [join(home, ".mcp.json")] },
+    { client: "claude-code-plugin", paths: claudePluginPaths() },
     ...vscodeForkExtensionMcpPaths().map(({ client, path }) => ({ client, paths: [path] }))
   ];
 }
@@ -1256,6 +1318,7 @@ function discoverConfigs(cwd = process.cwd()) {
   const seen = /* @__PURE__ */ new Set();
   const consider = (client, path) => {
     if (!existsSync2(path)) return;
+    if (client === "claude-code-plugin" && path.endsWith("plugin.json") && !manifestListsServers(path)) return;
     let key;
     try {
       key = realpathSync(path);

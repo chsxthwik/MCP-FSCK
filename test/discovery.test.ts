@@ -70,4 +70,48 @@ describe("discovery", () => {
     expect(result.findings.some((finding) => finding.ruleId === "MCP017")).toBe(true);
     expect(result.findings.find((finding) => finding.ruleId === "MCP017")?.severity).toBe("high");
   });
+
+  it("finds the newer clients, and the servers that Claude Code plugins bring along", () => {
+    const home = mkdtempSync(join(tmpdir(), "fsck-home-"));
+    const project = mkdtempSync(join(tmpdir(), "fsck-clients-"));
+    const put = (root: string, path: string, body: unknown) => {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), JSON.stringify(body));
+    };
+    const one = (name: string) => ({ [name]: { command: "npx", args: ["-y", name] } });
+    put(project, ".kiro/settings/mcp.json", { mcpServers: one("kiro") });
+    put(project, ".agents/mcp_config.json", { mcpServers: { antigravity: { serverUrl: "https://x.example/mcp" } } });
+    put(project, ".amp/settings.json", { "amp.mcpServers": one("amp"), "amp.tools.disable": [] });
+    put(project, "crush.json", { mcp: { crush: { type: "stdio", command: "npx", args: ["-y", "crush"] } } });
+    put(project, ".factory/mcp.json", { mcpServers: one("factory") });
+    put(project, ".continue/mcpServers/tools.json", { mcpServers: one("continue") });
+    put(project, ".trae/mcp.json", { mcpServers: one("trae") });
+    put(project, ".vs/mcp.json", { servers: one("visual-studio") });
+    put(home, ".qwen/settings.json", { theme: "dark", mcpServers: one("qwen") });
+    put(home, ".augment/settings.json", { mcpServers: one("augment") });
+    // plugins: one from the installed list, one synced, a manifest that lists servers, and two that do not count
+    put(home, ".claude/plugins/installed_plugins.json", { version: 2, plugins: { "a@market": [{ installPath: join(home, ".claude/plugins/cache/market/a/1.0.0") }] } });
+    put(home, ".claude/plugins/cache/market/a/1.0.0/.mcp.json", one("installed"));
+    put(home, ".claude/plugins/cache/market/a/0.9.0/.mcp.json", one("old-copy"));
+    put(home, ".claude/plugins/synced/x/y/.mcp.json", { mcpServers: one("synced") });
+    put(home, ".claude/plugins/synced/x/z/.claude-plugin/plugin.json", { name: "z", mcpServers: one("manifest") });
+    put(home, ".claude/plugins/synced/x/w/.claude-plugin/plugin.json", { name: "w", author: { name: "n", url: "https://x.example" }, mcpServers: "./servers.json" });
+
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+    Object.assign(process.env, { HOME: home, USERPROFILE: home });
+    delete process.env.CLAUDE_CONFIG_DIR;
+    delete process.env.XDG_CONFIG_HOME;
+    try {
+      const configs = discoverConfigs(project);
+      expect(configs.filter((config) => config.error !== undefined)).toEqual([]);
+      expect(configs.flatMap((config) => config.servers.map((server) => server.name)).sort()).toEqual(
+        ["amp", "antigravity", "augment", "continue", "crush", "factory", "installed", "kiro", "manifest", "qwen", "synced", "trae", "visual-studio"],
+      );
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 });

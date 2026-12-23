@@ -195,9 +195,11 @@ It has limits. It reads configs and tool descriptions, not the server's source c
 
 ## Where it looks
 
-**On your machine:** Claude Desktop, Claude Code, Cursor, VS Code (with Insiders, VSCodium and profiles), Copilot CLI, Windsurf, Codex, Gemini CLI, opencode, Zed, Junie, Amazon Q, LM Studio, Cline, Roo Code and Kilo Code.
+**On your machine:** Claude Desktop, Claude Code and the servers its plugins bring along, Cursor, VS Code (with Insiders, VSCodium and profiles), Visual Studio, Copilot CLI, Windsurf, Antigravity, Kiro, Codex, Gemini CLI, Qwen Code, opencode, Crush, Amp, Factory Droid, Auggie, Zed, Junie, Amazon Q, LM Studio, Continue, Cline, Roo Code and Kilo Code.
 
-**In a project**, from the current folder up to the git root: `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.codex/config.toml`, `.gemini/settings.json`, `opencode.json`, `.junie/mcp/mcp.json`, `.amazonq/mcp.json` and `.zed/settings.json`.
+**In a project**, from the current folder up to the git root: `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `.vs/mcp.json`, `.kiro/settings/mcp.json`, `.agents/mcp_config.json`, `.codex/config.toml`, `.gemini/settings.json`, `.qwen/settings.json`, `opencode.json`, `crush.json`, `.amp/settings.json`, `.factory/mcp.json`, `.augment/settings.json`, `.trae/mcp.json`, `.continue/mcpServers/*.json`, `.junie/mcp/mcp.json`, `.amazonq/mcp.json` and `.zed/settings.json`.
+
+YAML configs (Goose, Continue's `config.yaml`) are not read yet.
 
 Anything else: `mcp-fsck path/to/config.json`. Comments, trailing commas and TOML are fine.
 

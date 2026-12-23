@@ -2,6 +2,7 @@ import { existsSync, realpathSync, readFileSync, readdirSync, statSync } from "n
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseConfigFile } from "./parse.js";
+import { parseTolerantJson } from "./util.js";
 import type { ConfigFile } from "./types.js";
 
 interface Candidate {
@@ -122,6 +123,56 @@ export function projectSearchDirs(start: string): string[] {
   return dirs;
 }
 
+function childDirs(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => join(dir, entry.name));
+  } catch {
+    return [];
+  }
+}
+
+function jsonFilesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir).filter((name) => name.endsWith(".json")).sort().map((name) => join(dir, name));
+  } catch {
+    return [];
+  }
+}
+
+/** Every `installPath` in Claude Code's installed_plugins.json, whatever version of the format it is. */
+function installPaths(node: unknown, depth = 0): string[] {
+  if (node === null || typeof node !== "object" || depth > 6) return [];
+  return Object.entries(node).flatMap(([key, value]) => (key === "installPath" && typeof value === "string" ? [value] : installPaths(value, depth + 1)));
+}
+
+/** MCP servers that installed Claude Code plugins bring with them. */
+function claudePluginPaths(): string[] {
+  const roots = [process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR, process.env.CLAUDE_CONFIG_DIR && join(process.env.CLAUDE_CONFIG_DIR, "plugins"), join(homedir(), ".claude", "plugins")];
+  const down = (dirs: string[], levels: number): string[] => (levels === 0 ? dirs : down(dirs.flatMap(childDirs), levels - 1));
+  const plugins = roots.flatMap((root) => {
+    if (!root) return [];
+    let installed: string[];
+    try {
+      installed = installPaths(parseTolerantJson(readFileSync(join(root, "installed_plugins.json"), "utf8")));
+    } catch {
+      // No list of what is installed: look at every cached copy, cache/<marketplace>/<plugin>/<version>
+      installed = down([join(root, "cache")], 3);
+    }
+    return [...installed, ...down([join(root, "synced")], 2)];
+  });
+  return plugins.flatMap((dir) => [join(dir, ".mcp.json"), join(dir, ".claude-plugin", "plugin.json")]);
+}
+
+/** A plugin manifest counts only when it lists servers itself. A path to another file is found on its own. */
+function manifestListsServers(path: string): boolean {
+  try {
+    const manifest = parseTolerantJson(readFileSync(path, "utf8")) as { mcpServers?: unknown } | null;
+    return typeof manifest?.mcpServers === "object" && manifest.mcpServers !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** Configs that live inside a project. */
 function projectCandidates(dir: string): Candidate[] {
   return [
@@ -134,13 +185,24 @@ function projectCandidates(dir: string): Candidate[] {
     { client: "junie-project", paths: [join(dir, ".junie", "mcp", "mcp.json")] },
     { client: "amazon-q-project", paths: [join(dir, ".amazonq", "mcp.json")] },
     { client: "zed-project", paths: [join(dir, ".zed", "settings.json")] },
+    { client: "kiro-project", paths: [join(dir, ".kiro", "settings", "mcp.json")] },
+    { client: "antigravity-project", paths: [join(dir, ".agents", "mcp_config.json")] },
+    { client: "qwen-code", paths: [join(dir, ".qwen", "settings.json")] },
+    { client: "amp-project", paths: [join(dir, ".amp", "settings.json"), join(dir, ".amp", "settings.jsonc")] },
+    { client: "crush-project", paths: [join(dir, ".crush.json"), join(dir, "crush.json")] },
+    { client: "factory-project", paths: [join(dir, ".factory", "mcp.json")] },
+    { client: "continue-project", paths: jsonFilesIn(join(dir, ".continue", "mcpServers")) },
+    { client: "augment-project", paths: [join(dir, ".augment", "settings.json"), join(dir, ".augment", "settings.local.json")] },
+    { client: "trae-project", paths: [join(dir, ".trae", "mcp.json")] },
+    { client: "visual-studio-project", paths: [join(dir, ".vs", "mcp.json")] },
   ];
 }
 
 /** Configs that belong to the current user. */
 function userCandidates(): Candidate[] {
   const home = homedir();
-  const opencode = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "opencode");
+  const xdg = process.env.XDG_CONFIG_HOME ?? join(home, ".config");
+  const opencode = join(xdg, "opencode");
   return [
     { client: "claude-desktop", paths: [claudeDesktopPath()] },
     { client: "claude-code", paths: claudeCodePaths() },
@@ -155,6 +217,16 @@ function userCandidates(): Candidate[] {
     { client: "amazon-q", paths: [join(home, ".aws", "amazonq", "mcp.json")] },
     { client: "lm-studio", paths: [join(home, ".lmstudio", "mcp.json")] },
     { client: "zed", paths: zedSettingsPaths() },
+    { client: "kiro", paths: [join(home, ".kiro", "settings", "mcp.json")] },
+    { client: "antigravity", paths: [join(home, ".gemini", "config", "mcp_config.json")] },
+    { client: "qwen-code", paths: [join(process.env.QWEN_HOME ?? join(home, ".qwen"), "settings.json")] },
+    { client: "amp", paths: [join(home, ".config", "amp", "settings.json"), join(home, ".config", "amp", "settings.jsonc")] },
+    { client: "crush", paths: [join(xdg, "crush", "crush.json")] },
+    { client: "factory", paths: [join(home, ".factory", "mcp.json")] },
+    { client: "continue", paths: jsonFilesIn(join(home, ".continue", "mcpServers")) },
+    { client: "augment", paths: [join(home, ".augment", "settings.json")] },
+    { client: "visual-studio", paths: [join(home, ".mcp.json")] },
+    { client: "claude-code-plugin", paths: claudePluginPaths() },
     ...vscodeForkExtensionMcpPaths().map(({ client, path }) => ({ client, paths: [path] })),
   ];
 }
@@ -180,6 +252,7 @@ export function discoverConfigs(cwd: string = process.cwd()): ConfigFile[] {
   const seen = new Set<string>();
   const consider = (client: string, path: string): void => {
     if (!existsSync(path)) return;
+    if (client === "claude-code-plugin" && path.endsWith("plugin.json") && !manifestListsServers(path)) return;
     let key: string;
     try {
       key = realpathSync(path);

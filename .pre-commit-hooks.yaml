@@ -3,4 +3,4 @@
   description: Check MCP server configs
   entry: mcp-fsck
   language: node
-  files: (^|/)(\.?mcp\.json|mcp_config\.json|opencode\.jsonc?|\.codex/config\.toml|\.(gemini|zed)/settings\.json)$
+  files: (^|/)(\.?mcp\.json|mcp_config\.json|opencode\.jsonc?|\.?crush\.json|\.codex/config\.toml|\.(gemini|zed|qwen|amp|augment)/settings(\.local)?\.jsonc?|\.continue/mcpServers/[^/]+\.json)$

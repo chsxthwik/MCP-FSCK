@@ -63,7 +63,8 @@ function looksLikeServer(value: unknown): boolean {
 /** Every `{ name: entry }` map in the file, with a label for the ones scoped to a project. */
 function serverMaps(root: Json): Array<{ map: unknown; key: string; scope?: string }> {
   const maps: Array<{ map: unknown; key: string; scope?: string }> = [];
-  for (const key of ["mcpServers", "servers", "context_servers", "mcp_servers"]) {
+  // Amp writes the dotted name as one literal key
+  for (const key of ["mcpServers", "servers", "context_servers", "mcp_servers", "amp.mcpServers"]) {
     if (root[key] !== undefined && root[key] !== null) maps.push({ map: root[key], key });
   }
   // VS Code settings.json nests under mcp.servers. opencode puts the entries directly under mcp.
