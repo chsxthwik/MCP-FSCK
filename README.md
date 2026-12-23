@@ -1,8 +1,8 @@
-<p align="center"><img src="docs/banner.svg" alt="mcp-fsck: integrity check for MCP server configs" width="800"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/chsxthwik/MCP-FSCK/main/docs/banner.svg" alt="mcp-fsck: integrity check for MCP server configs" width="800"></p>
 
 <p align="center">
 <a href="https://github.com/chsxthwik/MCP-FSCK/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/chsxthwik/MCP-FSCK/actions/workflows/ci.yml/badge.svg"></a>
-<a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/chsxthwik/MCP-FSCK"></a>
+<a href="https://github.com/chsxthwik/MCP-FSCK/blob/main/LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/chsxthwik/MCP-FSCK"></a>
 <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-strict-3178c6">
 <img alt="Node 22.18+" src="https://img.shields.io/badge/node-%E2%89%A522.18-339933">
 <a href="https://github.com/chsxthwik/MCP-FSCK/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/chsxthwik/MCP-FSCK"></a>
@@ -50,7 +50,7 @@ node dist/cli.js scan examples/risky.mcp.json
 
 The clean example is one pinned filesystem server, and it passes with exit code 0.
 
-![Clean scan of examples/clean.mcp.json: overall grade A and exit 0](docs/images/clean-scan.png)
+![Clean scan of examples/clean.mcp.json: overall grade A and exit 0](https://raw.githubusercontent.com/chsxthwik/MCP-FSCK/main/docs/images/clean-scan.png)
 
 `examples/risky.mcp.json` is the failing case: a shell pipe, a filesystem rooted at `/`, plain HTTP, a wildcard auto-approve list, and an unpinned lookalike package. The scan exits with 1 and says why:
 
@@ -58,7 +58,7 @@ The clean example is one pinned filesystem server, and it passes with exit code 
 mcp-fsck: 8 finding(s), worst is critical, fail-on is high
 ```
 
-![Failing scan of examples/risky.mcp.json: overall grade F and exit 1](docs/images/failing-scan.png)
+![Failing scan of examples/risky.mcp.json: overall grade F and exit 1](https://raw.githubusercontent.com/chsxthwik/MCP-FSCK/main/docs/images/failing-scan.png)
 
 Other commands:
 
@@ -174,7 +174,7 @@ Evidence in the terminal report, `list` output, and `--json` output keeps a shor
 node dist/cli.js scan test/fixtures/bad-config.json
 ```
 
-![Redacted scan of test/fixtures/bad-config.json: token evidence is shortened and the scan exits 1](docs/images/redaction.png)
+![Redacted scan of test/fixtures/bad-config.json: token evidence is shortened and the scan exits 1](https://raw.githubusercontent.com/chsxthwik/MCP-FSCK/main/docs/images/redaction.png)
 
 The JSON report shortens env values and the Authorization header the same way, for example `ghp_…(redacted, 40 chars)`.
 
@@ -218,7 +218,7 @@ writeFileSync("/tmp/mcp-fsck-deep.json", JSON.stringify({
 node dist/cli.js scan /tmp/mcp-fsck-deep.json --deep --timeout 5000
 ```
 
-![Deep scan of a poisoned tool list: MCP011 and MCP013, overall grade F, exit 1](docs/images/deep-scan.png)
+![Deep scan of a poisoned tool list: MCP011 and MCP013, overall grade F, exit 1](https://raw.githubusercontent.com/chsxthwik/MCP-FSCK/main/docs/images/deep-scan.png)
 
 A server that exits before it answers `tools/list` is reported as MCP018, so a failed handshake never looks like a pass.
 
@@ -250,9 +250,9 @@ An entry matches when every field it sets matches. `rule` is an exact rule id. `
 
 ## CI and SARIF
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run build`, and `npm test` on Node.js 22, 24, and 26.
+[`.github/workflows/ci.yml`](https://github.com/chsxthwik/MCP-FSCK/blob/main/.github/workflows/ci.yml) runs `npm ci`, `npm run typecheck`, `npm run build`, and `npm test` on Node.js 22, 24, and 26, then installs the packed package and runs it.
 
-[`.github/workflows/mcp-fsck.yml`](.github/workflows/mcp-fsck.yml) builds the CLI and runs the two scans below. The clean example must pass the high gate. The risky example is written as SARIF with the gate off so the upload still happens, then [github/codeql-action/upload-sarif@v3](https://github.com/github/codeql-action) sends it to [GitHub code scanning](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file). To run the same scans yourself:
+[`.github/workflows/mcp-fsck.yml`](https://github.com/chsxthwik/MCP-FSCK/blob/main/.github/workflows/mcp-fsck.yml) builds the CLI and runs the two scans below. The clean example must pass the high gate. The risky example is written as SARIF with the gate off so the upload still happens, then [github/codeql-action/upload-sarif@v4](https://github.com/github/codeql-action) sends it to [GitHub code scanning](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/integrate-with-existing-tools/upload-sarif-file). To run the same scans yourself:
 
 ```bash
 node dist/cli.js scan examples/clean.mcp.json --fail-on high
@@ -322,4 +322,4 @@ New rules and client formats are welcome. Open an issue with a redacted config s
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/chsxthwik/MCP-FSCK/blob/main/LICENSE)

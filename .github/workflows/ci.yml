@@ -20,3 +20,12 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      # install the package the way a user would and run its command
+      - name: Packed install
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/install" && cd "$RUNNER_TEMP/install"
+          npm init -y
+          npm install "$RUNNER_TEMP"/mcp-fsck-*.tgz
+          npx --no-install mcp-fsck --version
+          npx --no-install mcp-fsck scan "$GITHUB_WORKSPACE/examples/clean.mcp.json"
