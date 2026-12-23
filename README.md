@@ -43,7 +43,7 @@ mcp-fsck
 
 ## Fix unpinned packages in one command
 
-`npx -y some-server` downloads the newest release every time your editor starts. If someone takes over that package, you run their code.
+`npx -y some-server` takes whatever release is newest when npm fetches it, and `@latest` looks again on every start. If someone takes over that package, you run their code.
 
 ```bash
 mcp-fsck pin           # shows what would change
@@ -110,7 +110,7 @@ This saves the current findings to `.mcp-fsck.json`. Later scans report only new
 mcp-fsck --deep
 ```
 
-The config only shows how a server starts. `--deep` starts each one, asks for its tool list and checks the text your agent will read, including parameter descriptions. It never calls a tool. It does run the commands in the config, so use it on servers you would start anyway. Servers get your `PATH`, home folder and proxy settings, but not the other variables in your shell.
+The config only shows how a server starts. `--deep` starts each one, asks for its tool list and checks the text your agent will read, including parameter descriptions. It never calls a tool. It does run the commands in the config, so use it on servers you would start anyway. Servers get basics such as `PATH` and your home folder, plus proxy, certificate and package registry settings. Tokens and other variables in your shell are not passed on.
 
 ## Grades
 
