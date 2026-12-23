@@ -1,5 +1,5 @@
 /**
- * Minimal TOML subset parser — just enough for Codex CLI's config.toml:
+ * The part of TOML that Codex CLI's config.toml uses:
  *
  *   [mcp_servers.name]
  *   command = "npx"
@@ -183,7 +183,7 @@ class TomlParser {
       if (this.i >= this.text.length) return root;
       const c = this.peek()!;
       if (c === "[") {
-        // [table] or [[array-of-tables]] — for mcp_servers both reduce to a map
+        // [table] or [[array-of-tables]]: for mcp_servers both reduce to a map
         const double = this.text[this.i + 1] === "[";
         this.i += double ? 2 : 1;
         const parts: string[] = [];

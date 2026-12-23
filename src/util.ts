@@ -2,7 +2,7 @@
  * Parse JSON that may contain comments and trailing commas (VS Code's mcp.json
  * is JSONC). Strings are respected so "//" inside a value is never stripped.
  */
-export function stripJsonComments(text: string): string {
+function stripJsonComments(text: string): string {
   let out = "";
   let i = 0;
   let inString = false;
@@ -45,7 +45,7 @@ export function stripJsonComments(text: string): string {
   return out;
 }
 
-export function stripTrailingCommas(text: string): string {
+function stripTrailingCommas(text: string): string {
   // Drop a comma directly followed by } or ], tracking strings so values like "a,}" survive.
   let out = "";
   let inString = false;
@@ -79,39 +79,55 @@ export function stripTrailingCommas(text: string): string {
 }
 
 export function parseTolerantJson(text: string): unknown {
-  const cleaned = stripTrailingCommas(stripJsonComments(text));
-  return JSON.parse(cleaned);
+  // PowerShell and some Windows editors save UTF-8 with a byte order mark
+  return JSON.parse(stripTrailingCommas(stripJsonComments(text.replace(/^\uFEFF/, ""))));
 }
 
-/** True when a value looks like a placeholder rather than a real secret. */
+const STAND_IN =
+  /your|change[-_ ]?me|placeholder|example|dummy|redacted|replace|insert|paste|sample|fixture|(^|[-_ ])here$|\.\.\.|…|\*{3}|x{4}|^(test|fake|demo|local|dev)[-_]/i;
+const STAND_IN_WORD = /^(none|null|n\/?a|true|false|\d|password|mypassword|secret|token|postgres|admin|root)$/i;
+
+/** True for references (`${TOKEN}`, `{{secret}}`, `<token>`) and for values nobody would use as a credential. */
 export function looksLikePlaceholder(value: string): boolean {
-  return (
-    /^\$\{.+\}$/.test(value) ||
-    /^\{\{.+\}\}$/.test(value) ||
-    /^<[a-z0-9_-]+>$/i.test(value) ||
-    /^(changeme|change-me|your[-_].*|xxx+|\*+|example|placeholder|dummy|redacted|none|n\/?a|true|false|1|0)$/i.test(
-      value,
-    )
-  );
+  // `${TOKEN:-default}` is only as safe as its default
+  const text = value
+    .trim()
+    .replace(/^(?:[a-z]+-)?(?:bearer|basic|token)\s+/i, "")
+    .replace(/\$\{[^}:]*:-([^}]*)\}/g, "$1");
+  if (text === "") return true;
+  if (/\$\{|\{\{|^\$\w+$|%\w+%|<[^>]+>|^\{\w+:[^}]+\}$/.test(text)) return true;
+  // the name of an environment variable, such as OPENAI_API_KEY_HERE
+  if (/^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(text) && !/\d{4}/.test(text)) return true;
+  return STAND_IN.test(text) || STAND_IN_WORD.test(text);
 }
 
-/** Redact the middle of a sensitive value, keeping a short prefix. */
+/** Keep a short prefix so the owner can tell which credential it is. */
 export function redactSecret(value: string): string {
   if (value.length <= 8) return "…";
   return `${value.slice(0, 4)}…(redacted, ${value.length} chars)`;
 }
 
-/** Hostnames that stay on the machine. Plain HTTP to these is a local-only risk. */
+/** Hostnames that never leave this machine. */
 export function isLocalHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return (
     host === "localhost" ||
-    host === "127.0.0.1" ||
+    host.endsWith(".localhost") ||
+    host === "host.docker.internal" ||
     host === "0.0.0.0" ||
     host === "::1" ||
     host === "::" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".local")
+    /^127\.\d+\.\d+\.\d+$/.test(host)
+  );
+}
+
+/** Private address ranges, mDNS names and bare names such as `gateway`. */
+export function isPrivateHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return (
+    /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host) ||
+    /\.(local|lan|internal|home\.arpa)$/.test(host) ||
+    !/[.:]/.test(host)
   );
 }
 

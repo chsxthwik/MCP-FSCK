@@ -1,28 +1,22 @@
 import { applyBaseline } from "./baseline.js";
 import { enumerateTools, mapPool } from "./deep.js";
+import { serverKey } from "./rules/deep.js";
 import { ALL_RULES } from "./rules/index.js";
-import { grade, riskScore } from "./score.js";
-import { SEVERITY_ORDER, type ConfigFile, type DeepResult, type Finding, type GradedTarget, type ParsedServer, type RuleContext, type ScanOptions, type ScanResult } from "./types.js";
-
-function keyOf(server: ParsedServer): string {
-  return `${server.source}::${server.name}`;
-}
-
-function ruleWarning(ruleId: string, where: string, err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  return `${ruleId} failed on ${where}: ${message}`;
-}
+import { scoreOf, worstOf, type Score } from "./score.js";
+import {
+  SEVERITY_ORDER, type ConfigFile, type DeepResult, type Finding, type GradedTarget, type RawFinding, type Rule,
+  type RuleContext, type ScanOptions, type ScanResult, type ScanSummary, type Severity,
+} from "./types.js";
 
 export async function scan(options: ScanOptions, configs: ConfigFile[]): Promise<ScanResult> {
   const allServers = configs.flatMap((c) => c.servers);
 
   const deep = new Map<string, DeepResult>();
   if (options.deep) {
-    const targets = allServers.filter((s) => s.transport === "stdio" || s.transport === "http" || s.transport === "sse");
     const version = options.clientVersion ?? "0.0.0";
-    const results = await mapPool(targets, 4, (server) => enumerateTools(server, options.timeoutMs, version));
-    for (let i = 0; i < targets.length; i += 1) {
-      deep.set(keyOf(targets[i]!), results[i]!);
+    const results = await mapPool(allServers, 4, (server) => enumerateTools(server, options.timeoutMs, version));
+    for (let i = 0; i < allServers.length; i += 1) {
+      deep.set(serverKey(allServers[i]!), results[i]!);
     }
   }
 
@@ -33,54 +27,32 @@ export async function scan(options: ScanOptions, configs: ConfigFile[]): Promise
     if (probed.warning !== undefined) warnings.push(`${probed.server}: ${probed.warning}`);
   }
 
-  for (const config of configs) {
-    if (!config.exists) continue;
-    for (const rule of ALL_RULES) {
-      if (rule.runConfig === undefined) continue;
-      let raws;
-      try {
-        raws = rule.runConfig(config);
-      } catch (err) {
-        warnings.push(ruleWarning(rule.meta.id, config.path, err));
-        continue;
-      }
-      for (const raw of raws) {
+  const run = (rule: Rule, where: string, base: { source: string; server?: string }, call: () => RawFinding[]): void => {
+    try {
+      for (const raw of call()) {
         findings.push({
-          ruleId: rule.meta.id,
-          ruleName: rule.meta.name,
-          severity: raw.severity ?? rule.meta.severity,
+          ruleId: rule.id,
+          ruleName: rule.name,
+          severity: raw.severity ?? rule.severity,
           title: raw.title,
           detail: raw.detail,
           evidence: raw.evidence,
-          remediation: raw.remediation ?? rule.meta.remediation,
-          source: config.path,
-          deep: false,
+          remediation: raw.remediation ?? rule.remediation,
+          deep: rule.scope === "deep",
+          ...base,
         });
       }
+    } catch (err) {
+      warnings.push(`${rule.id} failed on ${where}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    for (const server of config.servers) {
-      for (const rule of ALL_RULES) {
-        let raws;
-        try {
-          raws = rule.run(server, context);
-        } catch (err) {
-          warnings.push(ruleWarning(rule.meta.id, `${server.name} (${config.path})`, err));
-          continue;
-        }
-        for (const raw of raws) {
-          findings.push({
-            ruleId: rule.meta.id,
-            ruleName: rule.meta.name,
-            severity: raw.severity ?? rule.meta.severity,
-            title: raw.title,
-            detail: raw.detail,
-            evidence: raw.evidence,
-            remediation: raw.remediation ?? rule.meta.remediation,
-            source: server.source,
-            server: server.name,
-            deep: rule.meta.scope === "deep",
-          });
-        }
+  };
+  for (const config of configs) {
+    if (!config.exists) continue;
+    for (const rule of ALL_RULES) {
+      if (rule.runConfig !== undefined) run(rule, config.path, { source: config.path }, () => rule.runConfig!(config));
+      if (rule.run === undefined) continue;
+      for (const server of config.servers) {
+        run(rule, `${server.name} (${config.path})`, { source: config.path, server: server.name }, () => rule.run!(server, context));
       }
     }
   }
@@ -97,43 +69,39 @@ export async function scan(options: ScanOptions, configs: ConfigFile[]): Promise
 
   const { kept, suppressed } = applyBaseline(findings, options.baseline ?? []);
 
-  const score = riskScore(kept);
-  const summary = {
-    configsScanned: configs.filter((c) => c.exists).length,
-    serversFound: allServers.length,
-    findings: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
-    suppressed: suppressed.length,
-    grade: grade(score, kept.some((finding) => finding.severity === "critical")),
-    score,
-    disabled: configs.reduce((count, config) => count + (config.skipped?.length ?? 0), 0),
-  } satisfies ScanResult["summary"];
-  for (const f of kept) summary.findings[f.severity] += 1;
-
   const grades: GradedTarget[] = [];
+  const fileScores: Score[] = [];
   for (const config of configs) {
     if (!config.exists) continue;
-    const fileFindings = kept.filter((finding) => finding.source === config.path);
-    const fileScore = riskScore(fileFindings);
-    grades.push({
-      source: config.path,
-      grade: grade(fileScore, fileFindings.some((finding) => finding.severity === "critical")),
-      score: fileScore,
-      findings: fileFindings.length,
-    });
-    for (const server of config.servers) {
-      const serverFindings = fileFindings.filter((finding) => finding.server === server.name);
-      const serverScore = riskScore(serverFindings);
-      const probed = deep.get(keyOf(server));
-      grades.push({
+    const inFile = kept.filter((finding) => finding.source === config.path);
+    const servers = config.servers.map((server): GradedTarget => {
+      const own = inFile.filter((finding) => finding.server === server.name);
+      const probed = deep.get(serverKey(server));
+      return {
         source: config.path,
         server: server.name,
-        grade: grade(serverScore, serverFindings.some((finding) => finding.severity === "critical")),
-        score: serverScore,
-        findings: serverFindings.length,
+        ...scoreOf(own),
+        findings: own.length,
         ...(probed?.status === "ok" ? { tools: probed.tools.length } : {}),
-      });
-    }
+      };
+    });
+    const file = worstOf([scoreOf(inFile.filter((finding) => finding.server === undefined)), ...servers]);
+    grades.push({ source: config.path, grade: file.grade, score: file.score, findings: inFile.length }, ...servers);
+    if (config.servers.length > 0 || inFile.length > 0) fileScores.push(file);
   }
+
+  const overall = worstOf(fileScores);
+  const counts: Record<Severity, number> = { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+  for (const finding of kept) counts[finding.severity] += 1;
+  const summary: ScanSummary = {
+    configsScanned: configs.filter((config) => config.exists).length,
+    serversFound: allServers.length,
+    findings: counts,
+    suppressed: suppressed.length,
+    grade: fileScores.length === 0 ? null : overall.grade,
+    score: overall.score,
+    disabled: configs.flatMap((config) => config.skipped ?? []).filter((entry) => entry.reason === "disabled").length,
+  };
 
   return {
     scannedAt: new Date().toISOString(),

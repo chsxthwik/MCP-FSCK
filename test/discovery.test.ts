@@ -39,7 +39,7 @@ describe("discovery", () => {
       join(dir, ".amazonq", "mcp.json"),
       JSON.stringify({ mcpServers: { q: { command: "q-mcp" } } }),
     );
-    const { configs } = discoverConfigs(dir);
+    const configs = discoverConfigs(dir);
     expect(configs.some((config) => !config.exists)).toBe(false);
     expect(configs.find((config) => config.path === join(dir, ".mcp.json"))?.servers.map((server) => server.name)).toEqual(["local"]);
     expect(configs.find((config) => config.path === join(dir, ".amazonq", "mcp.json"))?.servers.map((server) => server.name)).toEqual(["q"]);
@@ -55,7 +55,7 @@ describe("discovery", () => {
     writeFileSync(join(top, ".mcp.json"), JSON.stringify({ mcpServers: { outside: { command: "nope" } } }));
     writeFileSync(join(sub, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { local: { command: "local-mcp" } } }));
     expect(projectSearchDirs(sub)).toEqual([sub, join(root, "packages"), root]);
-    const { configs } = discoverConfigs(sub);
+    const configs = discoverConfigs(sub);
     expect(configs.find((config) => config.path === join(root, ".mcp.json"))?.servers.map((server) => server.name)).toEqual(["rootish"]);
     expect(configs.find((config) => config.path === join(sub, ".cursor", "mcp.json"))?.servers.map((server) => server.name)).toEqual(["local"]);
     expect(configs.some((config) => config.path === join(top, ".mcp.json"))).toBe(false);

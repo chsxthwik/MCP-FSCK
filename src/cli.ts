@@ -1,238 +1,229 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Command } from "commander";
-import { baselineFrom, loadBaseline, resolveBaselinePath, writeBaseline, DEFAULT_BASELINE_NAME } from "./baseline.js";
+import { parseArgs, styleText } from "node:util";
+import { baselineFrom, DEFAULT_BASELINE_NAME, loadBaseline, resolveBaselinePath, writeBaseline } from "./baseline.js";
 import { DEFAULT_TIMEOUT_MS } from "./deep.js";
 import { discoverConfigs, loadExplicitConfigs } from "./discovery.js";
-import { renderJson, renderTerminal, severityAtLeast } from "./report.js";
+import { pinConfig } from "./pin.js";
+import { plural, renderJson, renderTerminal } from "./report.js";
 import { ALL_RULES } from "./rules/index.js";
-import { mayContainSecret, redactArgs, redactKnownSecrets, redactText } from "./rules/static.js";
+import { commandLine } from "./rules/static.js";
 import { renderSarif } from "./sarif.js";
 import { scan } from "./scan.js";
-import { worstSeverity } from "./score.js";
-import { isCredentialHeaderName, looksLikePlaceholder, redactSecret, redactUrl } from "./util.js";
-import type { ScanOptions, ScanResult, Severity, ConfigFile, IgnoreEntry } from "./types.js";
+import { severityAtLeast } from "./score.js";
+import { mayContainSecret, matchKnownSecret, redactArgs, redactText } from "./secrets.js";
+import { isCredentialHeaderName, looksLikePlaceholder, redactSecret } from "./util.js";
+import type { ConfigFile, IgnoreEntry, ScanResult, Severity } from "./types.js";
 
-const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const pkg = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as { version: string };
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
 
-const FAIL_ON_VALUES = ["critical", "high", "medium", "low", "info", "none"] as const;
+const HELP = `mcp-fsck ${version}
+Checks the MCP servers your AI tools are set up to run.
 
-/**
- * Deep-copy configs with env/header values that look like credentials
- * redacted, so `--json` output is safe to paste into CI logs or issues.
- */
-function redactConfigValue(key: string, value: string, header: boolean): string {
-  const credentialHeader = header && isCredentialHeaderName(key) && value.length >= 8 && !looksLikePlaceholder(value);
-  if (mayContainSecret(key, value) || credentialHeader) return redactSecret(value);
-  return redactKnownSecrets(value);
-}
+Usage
+  mcp-fsck [files...]        check these configs, or every config it can find
+  mcp-fsck pin [files...]    show exact versions for unpinned packages
+  mcp-fsck list [files...]   show configs and servers without checking them
+  mcp-fsck rules [id]        explain the rules, or one rule
 
-function redactRecord(record: Record<string, string> | undefined, header = false): Record<string, string> | undefined {
-  if (record === undefined) return undefined;
-  return Object.fromEntries(Object.entries(record).map(([key, value]) => [key, redactConfigValue(key, value, header)]));
-}
+Options
+  --fail-on <severity>       exit 1 at this severity or worse: critical, high (default),
+                             medium, low, info, none
+  --deep                     start each server and check the tools it offers.
+                             This runs the commands in the config
+  --timeout <ms>             how long --deep waits for a server (default ${DEFAULT_TIMEOUT_MS})
+  --json                     print JSON
+  --sarif <file>             also write SARIF for GitHub code scanning
+  --write-baseline [file]    accept the current findings (default ${DEFAULT_BASELINE_NAME})
+  --baseline <file>          read accepted findings from this file
+  --write                    with pin: change the files
+  -v, --version
+  -h, --help
 
-function sanitizeUrl(value: string): string {
-  return redactText(redactUrl(value));
-}
+Exit codes: 0 passed, 1 findings, 2 wrong usage`;
 
-function serverTarget(server: { transport: string; command?: string; args?: string[]; url?: string }): string {
-  if (server.transport === "stdio") {
-    const command = server.command === undefined ? "" : redactText(server.command);
-    const args = (redactArgs(server.args) ?? []).join(" ");
-    return redactText(`${command} ${args}`.trim()).slice(0, 300);
+const FAIL_ON = ["critical", "high", "medium", "low", "info", "none"];
+
+class UsageError extends Error {}
+
+function readOptions(argv: string[]) {
+  // parseArgs has no optional values, so give --write-baseline its default here
+  const args = argv.flatMap((arg, i) => {
+    if (arg === "--write-baseline") {
+      const next = argv[i + 1];
+      return next === undefined || next.startsWith("-") ? [`${arg}=${DEFAULT_BASELINE_NAME}`] : [arg];
+    }
+    return [arg];
+  });
+  try {
+    return parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        "fail-on": { type: "string", default: "high" },
+        deep: { type: "boolean", default: false },
+        timeout: { type: "string", default: String(DEFAULT_TIMEOUT_MS) },
+        json: { type: "boolean", default: false },
+        sarif: { type: "string" },
+        baseline: { type: "string" },
+        "write-baseline": { type: "string" },
+        write: { type: "boolean", default: false },
+        version: { type: "boolean", short: "v", default: false },
+        help: { type: "boolean", short: "h", default: false },
+      },
+    });
+  } catch (err) {
+    throw new UsageError((err as Error).message.split(". ")[0]);
   }
-  return server.url === undefined ? "" : sanitizeUrl(server.url);
 }
 
-function sanitizeForJson(result: ScanResult): ScanResult {
+type Options = ReturnType<typeof readOptions>["values"];
+
+function loadConfigs(paths: string[]): ConfigFile[] {
+  if (paths.length === 0) return discoverConfigs();
+  const configs = loadExplicitConfigs(paths);
+  const missing = configs.filter((config) => !config.exists).map((config) => config.path);
+  if (missing.length > 0) throw new UsageError(`file not found: ${missing.join(", ")}`);
+  return configs;
+}
+
+function redactPairs(record: Record<string, string> | undefined, isSecret: (key: string, value: string) => boolean) {
+  if (record === undefined) return undefined;
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [key, isSecret(key, value) ? redactSecret(matchKnownSecret(value)?.secret ?? value) : redactText(value)]),
+  );
+}
+
+/** JSON output ends up in CI logs and issues, so credentials are masked and raw entries dropped. */
+function sanitize(result: ScanResult): ScanResult {
   return {
     ...result,
-    configs: sanitizeConfigsForJson(result.configs),
-    warnings: result.warnings.map((warning) => redactText(warning)),
-    deep: result.deep.map((entry) => ({
-      ...entry,
-      error: entry.error === undefined ? undefined : redactText(entry.error),
-      warning: entry.warning === undefined ? undefined : redactText(entry.warning),
+    warnings: result.warnings.map(redactText),
+    deep: result.deep.map((entry) => ({ ...entry, error: entry.error && redactText(entry.error), warning: entry.warning && redactText(entry.warning) })),
+    configs: result.configs.map((config) => ({
+      ...config,
+      servers: config.servers.map((server) => ({
+        ...server,
+        command: server.command && redactText(server.command),
+        args: server.args && redactArgs(server.args),
+        env: redactPairs(server.env, mayContainSecret),
+        headers: redactPairs(server.headers, (key, value) => mayContainSecret(key, value) || (isCredentialHeaderName(key) && value.length >= 8 && !looksLikePlaceholder(value))),
+        url: server.url && redactText(server.url),
+        raw: undefined,
+      })),
     })),
   };
 }
 
-function sanitizeConfigsForJson(configs: ConfigFile[]): ConfigFile[] {
-  return configs.map((config) => ({
-    ...config,
-    servers: config.servers.map((server) => ({
-      ...server,
-      command: server.command === undefined ? undefined : redactText(server.command),
-      args: redactArgs(server.args),
-      env: redactRecord(server.env),
-      headers: redactRecord(server.headers, true),
-      url: server.url === undefined ? undefined : sanitizeUrl(server.url),
-      raw: undefined,
-    })),
-  }));
-}
+async function runScan(paths: string[], options: Options): Promise<number> {
+  const failOn = options["fail-on"];
+  if (!FAIL_ON.includes(failOn)) throw new UsageError(`--fail-on takes one of ${FAIL_ON.join(", ")}, not "${failOn}"`);
+  const timeoutMs = Number(options.timeout);
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new UsageError("--timeout takes a positive number of milliseconds");
 
-async function runScan(
-  paths: string[],
-  opts: { deep?: boolean; timeout?: string; json?: boolean; failOn?: string; sarif?: string; baseline?: string; writeBaseline?: string | boolean },
-): Promise<void> {
-  const failOn = (opts.failOn ?? "high") as (typeof FAIL_ON_VALUES)[number];
-  if (!FAIL_ON_VALUES.includes(failOn)) {
-    console.error(`mcp-fsck: invalid --fail-on value "${failOn}" (expected one of ${FAIL_ON_VALUES.join(", ")})`);
-    process.exitCode = 2;
-    return;
-  }
-  const timeoutMs = Number.parseInt(opts.timeout ?? String(DEFAULT_TIMEOUT_MS), 10);
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    console.error("mcp-fsck: --timeout must be a positive number of milliseconds");
-    process.exitCode = 2;
-    return;
-  }
-
+  const baselinePath = resolveBaselinePath(options.baseline);
   let baseline: IgnoreEntry[] = [];
-  const baselinePath = resolveBaselinePath(opts.baseline);
   if (baselinePath !== null) {
     try {
       baseline = loadBaseline(baselinePath).ignore;
     } catch (err) {
-      console.error(`mcp-fsck: cannot load baseline ${baselinePath}: ${(err as Error).message}`);
-      process.exitCode = 2;
-      return;
+      throw new UsageError(`cannot load baseline ${baselinePath}: ${(err as Error).message}`);
     }
   }
 
-  const configs = paths.length > 0 ? loadExplicitConfigs(paths) : discoverConfigs().configs;
-  const missing = configs.filter((config) => !config.exists);
-  if (missing.length > 0) {
-    for (const config of missing) console.error(`mcp-fsck: config not found: ${config.path}`);
-    process.exitCode = 2;
-    return;
-  }
-  const options: ScanOptions = {
-    deep: opts.deep === true,
-    timeoutMs,
-    baseline,
-    clientVersion: pkg.version,
-    ...(baselinePath !== null ? { baselinePath } : {}),
-  };
-  const result = await scan(options, configs);
+  const result = await scan(
+    { deep: options.deep, timeoutMs, baseline, clientVersion: version, ...(baselinePath === null ? {} : { baselinePath }) },
+    loadConfigs(paths),
+  );
+  console.log(options.json ? renderJson(sanitize(result), version) : renderTerminal(result));
+  if (options.sarif !== undefined) writeFileSync(options.sarif, renderSarif(result, version));
 
-  if (opts.writeBaseline !== undefined) {
-    const target = typeof opts.writeBaseline === "string" ? opts.writeBaseline : DEFAULT_BASELINE_NAME;
-    const recorded = result.findings.length + (result.suppressed?.length ?? 0);
-    writeBaseline(target, baselineFrom([...result.findings, ...(result.suppressed ?? [])]));
-    const note = `Wrote baseline ${target}: ${recorded} finding(s) recorded.`;
-    if (opts.json === true) {
-      console.log(renderJson(sanitizeForJson(result), pkg.version));
-      console.error(note);
-    } else {
-      console.log(renderTerminal(result, pkg.version));
-      console.log(note);
-    }
-    return;
+  const target = options["write-baseline"];
+  if (target !== undefined) {
+    const accepted = [...result.findings, ...(result.suppressed ?? [])];
+    writeBaseline(target, baselineFrom(accepted));
+    console.error(`  Accepted ${plural(accepted.length, "finding")} in ${target}. Later scans report only new ones.`);
+    return 0;
   }
-
-  if (opts.sarif !== undefined) {
-    writeFileSync(opts.sarif, renderSarif(result, pkg.version));
+  if (!options.json && result.findings.some((finding) => finding.ruleId === "MCP004")) {
+    console.log(`  ${styleText("dim", "Pin packages to their current versions:")} mcp-fsck pin\n`);
   }
-
-  if (opts.json === true) {
-    console.log(renderJson(sanitizeForJson(result), pkg.version));
-  } else {
-    console.log(renderTerminal(result, pkg.version));
-  }
-  if (opts.sarif !== undefined && opts.json !== true) {
-    console.log(`  SARIF written to ${opts.sarif}`);
-  }
-
-  if (failOn !== "none") {
-    const worst = worstSeverity(result.findings);
-    if (worst !== null && severityAtLeast(worst, failOn as Severity)) {
-      process.exitCode = 1;
-      const count = result.findings.length;
-      console.error(`mcp-fsck: ${count} finding(s), worst is ${worst}, fail-on is ${failOn}`);
-    }
-  }
+  if (failOn === "none") return 0;
+  const failing = result.findings.filter((finding) => severityAtLeast(finding.severity, failOn as Severity)).length;
+  if (failing === 0) return 0;
+  console.error(`  Failed: ${plural(failing, "finding")} at ${failOn}${failOn === "critical" ? "" : " or worse"}. Accept known ones with --write-baseline.`);
+  return 1;
 }
 
-const program = new Command();
-
-program
-  .name("mcp-fsck")
-  .description("Integrity check for MCP server configs: audits Claude, Cursor, VS Code, Windsurf, Zed, Codex, Gemini and JetBrains/Cline/Roo agent configurations for secrets, injection-prone args, tool poisoning and dangerous capability combinations.")
-  .version(pkg.version);
-
-program
-  .command("scan", { isDefault: true })
-  .description("Scan discovered MCP configs (or the config files passed as arguments).")
-  .argument("[paths...]", "explicit config file paths to scan instead of auto-discovery")
-  .option("--deep", "enumerate tools from running MCP servers (executes the servers; only audit configs you control)")
-  .option("--timeout <ms>", "per-server timeout for deep mode, in milliseconds", String(DEFAULT_TIMEOUT_MS))
-  .option("--json", "machine-readable JSON output (secrets redacted)", false)
-  .option("--sarif <file>", "also write findings as SARIF 2.1.0 (for codeql-action/upload-sarif)")
-  .option("--baseline <file>", `suppression file (default: ${DEFAULT_BASELINE_NAME} in the working directory)`)
-  .option("--write-baseline [file]", `record current findings as accepted in a suppression file (default: ${DEFAULT_BASELINE_NAME})`)
-  .option("--fail-on <severity>", "exit 1 when findings at or above this severity exist", "high")
-  .action(runScan);
-
-program
-  .command("list")
-  .description("Show which MCP config files were discovered on this machine and the servers they define.")
-  .argument("[paths...]", "explicit config file paths to list instead of auto-discovery")
-  .action((paths: string[]) => {
-    const configs = paths.length > 0 ? loadExplicitConfigs(paths) : discoverConfigs().configs;
-    const missing = configs.filter((config) => !config.exists);
-    if (missing.length > 0) {
-      for (const config of missing) console.error(`mcp-fsck: config not found: ${config.path}`);
-      process.exitCode = 2;
-      return;
+async function runPin(paths: string[], write: boolean): Promise<number> {
+  let changes = 0;
+  let left = 0;
+  for (const config of loadConfigs(paths)) {
+    const results = await pinConfig(config, write);
+    if (results.length === 0) continue;
+    console.log(`\n  ${styleText("bold", config.path)}`);
+    for (const { server, from, to, skipped } of results) {
+      if (to === undefined) left += 1;
+      else changes += 1;
+      const outcome = to === undefined ? styleText("yellow", `left alone, ${skipped}`) : styleText("green", to);
+      console.log(`    ${server}: ${redactText(from)} -> ${redactText(outcome)}`);
     }
-    if (configs.length === 0) {
-      console.log("No MCP config files found.");
-      return;
-    }
-    for (const config of configs) {
-      console.log(`${config.client}  ${config.path}${config.error !== undefined ? `  (parse error: ${config.error})` : ""}`);
-      for (const server of config.servers) {
-        console.log(`  · ${server.name} (${server.transport}) ${serverTarget(server)}`);
-      }
-      for (const skipped of config.skipped ?? []) {
-        console.log(`  · ${skipped.name} (disabled, not scanned)`);
-      }
-      if (config.servers.length === 0 && (config.skipped?.length ?? 0) === 0) console.log("  · (no servers defined)");
-    }
-  });
+  }
+  if (changes + left === 0) console.log("\n  Nothing to pin.\n");
+  else if (changes === 0) console.log("\n  Nothing changed.\n");
+  else if (write) console.log(`\n  Pinned ${plural(changes, "package")}.\n`);
+  else console.log(`\n  Nothing was changed yet. Run it again with --write to pin ${plural(changes, "package")}.\n`);
+  return 0;
+}
 
-program
-  .command("rules")
-  .description("List the audit rules and their severities.")
-  .argument("[id]", "print one rule in full, by id or name (for example MCP008)")
-  .action((id?: string) => {
-    if (id === undefined) {
-      for (const rule of ALL_RULES) {
-        console.log(`${rule.meta.id}  ${rule.meta.name.padEnd(34)} ${rule.meta.scope.padEnd(7)} ${rule.meta.severity.padEnd(9)} ${rule.meta.description}`);
-      }
-      return;
-    }
-    const needle = id.toLowerCase();
-    const rule = ALL_RULES.find((entry) => entry.meta.id.toLowerCase() === needle || entry.meta.name === id);
-    if (rule === undefined) {
-      console.error(`mcp-fsck: unknown rule "${id}" (try: mcp-fsck rules)`);
-      process.exitCode = 2;
-      return;
-    }
-    const meta = rule.meta;
-    console.log(`${meta.id}  ${meta.name}`);
-    console.log(`  severity     ${meta.severity}`);
-    console.log(`  scope        ${meta.scope}`);
-    console.log(`  ${meta.description}`);
-    console.log(`  → ${meta.remediation}`);
-  });
+function runList(paths: string[]): number {
+  const configs = loadConfigs(paths);
+  if (configs.length === 0) console.log("No MCP configs found.");
+  for (const config of configs) {
+    console.log(`${config.path}${config.client === "explicit" ? "" : `  (${config.client})`}`);
+    if (config.error !== undefined) console.log(`  could not be read: ${config.error}`);
+    for (const server of config.servers) console.log(`  ${server.name}: ${server.url === undefined ? commandLine(server).slice(0, 300) : redactText(server.url)}`);
+    for (const entry of config.skipped ?? []) console.log(`  ${entry.name}: ${entry.reason}`);
+    if (config.error === undefined && config.servers.length + (config.skipped ?? []).length === 0) console.log("  no servers");
+  }
+  return 0;
+}
 
-program.parseAsync(process.argv).catch((err: Error) => {
-  console.error(`mcp-fsck: ${err.message}`);
-  process.exitCode = 2;
-});
+function runRules(id: string | undefined): number {
+  if (id === undefined) {
+    for (const rule of ALL_RULES) {
+      console.log(`${rule.id}  ${rule.severity.padEnd(8)}  ${rule.name.padEnd(22)}  ${rule.description}${rule.scope === "deep" ? " (--deep)" : ""}`);
+    }
+    return 0;
+  }
+  const rule = ALL_RULES.find((entry) => entry.id === id.toUpperCase() || entry.name === id.toLowerCase());
+  if (rule === undefined) throw new UsageError(`unknown rule "${id}". List them with: mcp-fsck rules`);
+  console.log(`${rule.id} ${rule.name}\n${rule.severity}${rule.scope === "deep" ? ", needs --deep" : ""}\n\n${rule.description}\nFix: ${rule.remediation}`);
+  return 0;
+}
+
+async function main(argv: string[]): Promise<number> {
+  const { values, positionals } = readOptions(argv);
+  if (values.version) {
+    console.log(version);
+    return 0;
+  }
+  if (values.help) {
+    console.log(HELP);
+    return 0;
+  }
+  const [command, ...rest] = positionals;
+  if (command === "pin") return runPin(rest, values.write);
+  if (command === "list") return runList(rest);
+  if (command === "rules") return runRules(rest[0]);
+  return runScan(command === "scan" ? rest : positionals, values);
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (err: Error) => {
+    console.error(`mcp-fsck: ${err.message}${err instanceof UsageError ? "\nSee mcp-fsck --help" : ""}`);
+    process.exitCode = 2;
+  },
+);

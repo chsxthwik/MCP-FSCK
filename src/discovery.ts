@@ -4,10 +4,6 @@ import { dirname, join, resolve } from "node:path";
 import { parseConfigFile } from "./parse.js";
 import type { ConfigFile } from "./types.js";
 
-export interface DiscoveryResult {
-  configs: ConfigFile[];
-}
-
 interface Candidate {
   client: string;
   paths: string[];
@@ -95,7 +91,7 @@ function zedSettingsPaths(): string[] {
 }
 
 /** Nearest directory containing a `.git` file or directory, or null when `start` is not in a work tree. */
-export function findGitRoot(start: string): string | null {
+function findGitRoot(start: string): string | null {
   let current = resolve(start);
   while (true) {
     if (existsSync(join(current, ".git"))) return current;
@@ -126,64 +122,60 @@ export function projectSearchDirs(start: string): string[] {
   return dirs;
 }
 
-/** Project-level MCP configs that live in one directory (not the user-global files). */
-function ancestorProjectCandidates(dir: string): Candidate[] {
+/** Configs that live inside a project. */
+function projectCandidates(dir: string): Candidate[] {
   return [
     { client: "claude-code-project", paths: [join(dir, ".mcp.json")] },
     { client: "cursor-project", paths: [join(dir, ".cursor", "mcp.json")] },
     { client: "vscode-project", paths: [join(dir, ".vscode", "mcp.json")] },
     { client: "gemini-cli", paths: [join(dir, ".gemini", "settings.json")] },
     { client: "codex", paths: [join(dir, ".codex", "config.toml")] },
+    { client: "opencode-project", paths: [join(dir, "opencode.json"), join(dir, "opencode.jsonc")] },
+    { client: "junie-project", paths: [join(dir, ".junie", "mcp", "mcp.json")] },
     { client: "amazon-q-project", paths: [join(dir, ".amazonq", "mcp.json")] },
     { client: "zed-project", paths: [join(dir, ".zed", "settings.json")] },
   ];
 }
 
-/**
- * Well-known MCP config locations across supported clients, for the current
- * user and platform, plus project-level configs relative to `cwd`.
- */
-export function candidateConfigFiles(cwd: string): Candidate[] {
+/** Configs that belong to the current user. */
+function userCandidates(): Candidate[] {
   const home = homedir();
+  const opencode = join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "opencode");
   return [
     { client: "claude-desktop", paths: [claudeDesktopPath()] },
     { client: "claude-code", paths: claudeCodePaths() },
-    { client: "claude-code-project", paths: [join(cwd, ".mcp.json")] },
     { client: "cursor", paths: [join(home, ".cursor", "mcp.json")] },
-    { client: "cursor-project", paths: [join(cwd, ".cursor", "mcp.json")] },
-    { client: "vscode-project", paths: [join(cwd, ".vscode", "mcp.json")] },
     { client: "vscode-user", paths: vscodeUserPaths() },
+    { client: "copilot-cli", paths: [join(home, ".copilot", "mcp-config.json")] },
     { client: "windsurf", paths: [join(home, ".codeium", "windsurf", "mcp_config.json")] },
-    { client: "gemini-cli", paths: [join(home, ".gemini", "settings.json"), join(cwd, ".gemini", "settings.json")] },
-    { client: "codex", paths: [join(home, ".codex", "config.toml"), join(cwd, ".codex", "config.toml")] },
+    { client: "gemini-cli", paths: [join(home, ".gemini", "settings.json")] },
+    { client: "codex", paths: [join(home, ".codex", "config.toml")] },
+    { client: "opencode", paths: [join(opencode, "opencode.json"), join(opencode, "opencode.jsonc")] },
     { client: "junie", paths: [join(home, ".junie", "mcp", "mcp.json")] },
     { client: "amazon-q", paths: [join(home, ".aws", "amazonq", "mcp.json")] },
-    { client: "amazon-q-project", paths: [join(cwd, ".amazonq", "mcp.json")] },
+    { client: "lm-studio", paths: [join(home, ".lmstudio", "mcp.json")] },
     { client: "zed", paths: zedSettingsPaths() },
-    { client: "zed-project", paths: [join(cwd, ".zed", "settings.json")] },
     ...vscodeForkExtensionMcpPaths().map(({ client, path }) => ({ client, paths: [path] })),
   ];
 }
 
+/** Every known config location for this user and platform, plus the project at `cwd`. */
+export function candidateConfigFiles(cwd: string): Candidate[] {
+  return [...projectCandidates(cwd), ...userCandidates()];
+}
+
 function readConfig(path: string, client: string): ConfigFile {
-  let contents: string | null = null;
-  let error: string | undefined;
+  const failed = (error: string): ConfigFile => ({ path, client, exists: true, servers: [], error });
   try {
-    if (!statSync(path).isFile()) {
-      error = "not a regular file";
-    } else {
-      contents = readFileSync(path, "utf8");
-    }
+    if (!statSync(path).isFile()) return failed("not a regular file");
+    return parseConfigFile(path, client, readFileSync(path, "utf8"));
   } catch (err) {
-    error = `unreadable: ${(err as Error).message}`;
+    return failed(`unreadable: ${(err as Error).message}`);
   }
-  const cfg = parseConfigFile(path, client, contents, true);
-  if (error !== undefined) cfg.error = error;
-  return cfg;
 }
 
 /** Locate and parse every known MCP config that exists on disk. */
-export function discoverConfigs(cwd: string = process.cwd()): DiscoveryResult {
+export function discoverConfigs(cwd: string = process.cwd()): ConfigFile[] {
   const configs: ConfigFile[] = [];
   const seen = new Set<string>();
   const consider = (client: string, path: string): void => {
@@ -205,18 +197,18 @@ export function discoverConfigs(cwd: string = process.cwd()): DiscoveryResult {
   }
   // A scan started in a package subdirectory still sees the repo's project configs.
   for (const dir of dirs.slice(1)) {
-    for (const candidate of ancestorProjectCandidates(dir)) {
+    for (const candidate of projectCandidates(dir)) {
       for (const path of candidate.paths) consider(candidate.client, path);
     }
   }
-  return { configs };
+  return configs;
 }
 
 /** Parse config files explicitly passed by the user on the command line. */
 export function loadExplicitConfigs(paths: string[]): ConfigFile[] {
   return paths.map((path) => {
     if (!existsSync(path)) {
-      return { path, client: "explicit", exists: false, servers: [], error: "file not found" } satisfies ConfigFile;
+      return { path, client: "explicit", exists: false, servers: [] };
     }
     return readConfig(path, "explicit");
   });

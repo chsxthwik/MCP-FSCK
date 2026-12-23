@@ -1,7 +1,7 @@
 {
   "name": "mcp-fsck",
-  "version": "0.3.0",
-  "description": "Integrity check for MCP server configs: audits Claude, Cursor, VS Code, Windsurf, Zed, Codex, Gemini and JetBrains/Cline/Roo agent configurations for secrets, injection-prone args, tool poisoning and dangerous capability combinations.",
+  "version": "0.4.0",
+  "description": "Checks the MCP servers your AI tools are set up to run, grades each one, and pins their versions.",
   "type": "module",
   "license": "MIT",
   "author": "chsxthwik",
@@ -12,14 +12,20 @@
   "keywords": [
     "mcp",
     "model-context-protocol",
+    "mcp-server",
     "security",
-    "audit",
     "scanner",
-    "tool-poisoning",
+    "linter",
+    "supply-chain",
     "prompt-injection",
+    "tool-poisoning",
     "claude",
+    "claude-code",
     "cursor",
-    "ai-agents"
+    "vscode",
+    "codex",
+    "gemini-cli",
+    "cli"
   ],
   "engines": {
     "node": ">=22.18.0"
@@ -33,16 +39,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsup",
-    "test": "vitest run",
+    "bundle": "tsup",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run typecheck && npm run test && npm run build",
-    "pretest": "npm run build"
-  },
-  "dependencies": {
-    "commander": "^15.1.0",
-    "picocolors": "^1.1.1",
-    "zod": "^4.6.7"
+    "pretest": "npm run bundle",
+    "test": "vitest run",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

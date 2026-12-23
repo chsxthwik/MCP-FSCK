@@ -43,13 +43,33 @@ function result(overrides: Partial<ScanResult> = {}): ScanResult {
 }
 
 describe("renderTerminal", () => {
-  it("prints the summary grade, a disabled server, and a deep tool count", () => {
-    const text = stripAnsi(renderTerminal({ ...result(), deepUsed: true }, "0.3.0"));
-    expect(text).toContain("overall grade A (score 0)");
-    expect(text).toContain("1 disabled");
-    expect(text).toContain("old");
-    expect(text).toContain("disabled, not scanned");
-    expect(text).toContain("2 tools");
-    expect(text).toContain("grade A");
+  it("names clean, disabled and deep-checked servers", () => {
+    const text = stripAnsi(renderTerminal({ ...result(), deepUsed: true }));
+    expect(text).toContain("A  1 server, nothing to report");
+    expect(text).toContain("local (2 tools)");
+    expect(text).toContain("disabled, not checked: old");
+  });
+
+  it("explains a problem once, however many servers have it", () => {
+    const names = ["a", "b", "c"];
+    const base = result();
+    const text = stripAnsi(
+      renderTerminal({
+        ...base,
+        findings: names.map((server) => ({
+          ruleId: "MCP004", ruleName: "unpinned-package", severity: "medium", title: "Runs whatever version is newest",
+          detail: "why", remediation: "how", evidence: `npx ${server}`, source: "/work/mcp.json", server,
+        })),
+        grades: names.map((server) => ({ source: "/work/mcp.json", server, grade: "B", score: 10, findings: 1 })),
+      }),
+    );
+    for (const name of names) expect(text).toContain(`npx ${name}`);
+    expect(text.split("Fix: how")).toHaveLength(2);
+  });
+
+  it("does not grade a scan that found nothing to check", () => {
+    const base = result();
+    const text = stripAnsi(renderTerminal({ ...base, configs: [{ ...base.configs[0]!, servers: [], skipped: [] }], grades: [], summary: { ...base.summary, serversFound: 0, grade: null } }));
+    expect(text).toContain("No MCP servers to check");
   });
 });

@@ -1,0 +1,21 @@
+name: mcp-fsck
+description: Check the MCP configs in a repository and fail on risky servers
+author: chsxthwik
+branding:
+  icon: shield
+  color: red
+
+inputs:
+  files:
+    description: Config files to check, one per line. Finds them on its own when empty.
+    default: ""
+  fail-on:
+    description: Fail at this severity or worse (critical, high, medium, low, info, none)
+    default: high
+  sarif:
+    description: Also write a SARIF report to this path
+    default: ""
+
+runs:
+  using: node24
+  main: action.js

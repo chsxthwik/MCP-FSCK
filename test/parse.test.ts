@@ -66,10 +66,36 @@ describe("parseConfigContents", () => {
     expect(error).toContain("not valid JSON");
   });
 
-  it("skips entries it cannot normalize", () => {
+  it("names entries it cannot check instead of dropping them", () => {
     const text = JSON.stringify({ mcpServers: { broken: { args: ["no command"] }, ok: { command: "node" } } });
-    const { servers } = parseConfigContents("/p", "test", text);
+    const { servers, skipped } = parseConfigContents("/p", "test", text);
     expect(servers.map((s) => s.name)).toEqual(["ok"]);
+    expect(skipped).toEqual([{ name: "broken", reason: "no command or url" }]);
+  });
+
+  // Before 0.4.0 each of these parsed to zero servers and got an A.
+  it.each([
+    ["VS Code settings.json", { mcp: { servers: { a: { command: "npx", args: ["pkg"] } } } }, { command: "npx", args: ["pkg"] }],
+    ["opencode local", { mcp: { a: { type: "local", command: ["npx", "pkg"], environment: { K: "v" } } } }, { command: "npx", args: ["pkg"], env: { K: "v" } }],
+    ["opencode remote", { mcp: { a: { type: "remote", url: "https://x.example" } } }, { url: "https://x.example", transport: "http" }],
+    ["Windsurf serverUrl", { mcpServers: { a: { serverUrl: "https://x.example" } } }, { url: "https://x.example", transport: "http" }],
+    ["Gemini httpUrl", { mcpServers: { a: { httpUrl: "https://x.example" } } }, { url: "https://x.example", transport: "http" }],
+    ["a plugin without a wrapper", { a: { command: "npx", args: ["pkg"] } }, { command: "npx", args: ["pkg"] }],
+  ])("reads %s", (_name, config, expected) => {
+    const { servers, error } = parseConfigContents("/p", "test", JSON.stringify(config));
+    expect(error).toBeUndefined();
+    expect(servers).toHaveLength(1);
+    expect(servers[0]).toMatchObject(expected);
+  });
+
+  it("reads files saved with a byte order mark", () => {
+    const { servers, error } = parseConfigContents("/p", "test", '\uFEFF{"mcpServers":{"a":{"command":"node"}}}');
+    expect(error).toBeUndefined();
+    expect(servers).toHaveLength(1);
+  });
+
+  it("does not mistake other settings for servers", () => {
+    expect(parseConfigContents("/p", "test", '{"theme":"dark","mcp":{"enabled":true}}')).toEqual({ servers: [], skipped: [] });
   });
 
   it("skips enabled:false / disabled:true entries in mcpServers", () => {

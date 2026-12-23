@@ -1,39 +1,26 @@
-import type { DeepResult, DeepTool, ParsedServer, RuleContext, Transport } from "../src/types.js";
 import { ALL_RULES } from "../src/rules/index.js";
+import type { ParsedServer, RawFinding, RuleContext, Severity } from "../src/types.js";
 
-export function makeServer(overrides: {
-  name?: string;
-  transport?: Transport;
-  command?: string;
-  args?: string[];
-  env?: Record<string, string>;
-  url?: string;
-  headers?: Record<string, string>;
-  source?: string;
-  raw?: unknown;
-} = {}): ParsedServer {
-  const transport = overrides.transport ?? (overrides.url !== undefined ? "http" : "stdio");
+export function makeServer(overrides: Partial<ParsedServer> = {}): ParsedServer {
   return {
-    name: overrides.name ?? "test-server",
-    transport,
-    command: overrides.command,
-    args: overrides.args,
-    env: overrides.env,
-    url: overrides.url,
-    headers: overrides.headers,
-    source: overrides.source ?? "/test/config.json",
+    name: "test-server",
+    transport: overrides.url === undefined ? "stdio" : "http",
+    source: "/test/config.json",
     client: "test",
-    raw: overrides.raw ?? {},
+    raw: {},
+    ...overrides,
   };
 }
 
-/** Run a single static rule by id against a server. */
-export function runStaticRule(ruleId: string, server: ParsedServer, context: RuleContext) {
-  const rule = ALL_RULES.find((r) => r.meta.id === ruleId);
-  if (rule === undefined) throw new Error(`unknown rule ${ruleId}`);
-  return rule.run(server, context);
+/** Run one per-server rule and fill in its default severity. */
+export function check(ruleId: string, server: ParsedServer, context: Partial<RuleContext> = {}): Array<RawFinding & { severity: Severity }> {
+  const rule = ALL_RULES.find((entry) => entry.id === ruleId);
+  if (rule?.run === undefined) throw new Error(`${ruleId} has no per-server check`);
+  return rule.run(server, { allServers: [], deep: new Map(), ...context }).map((finding) => ({ ...finding, severity: finding.severity ?? rule.severity }));
 }
 
-export function deepResultFor(server: ParsedServer, tools: DeepTool[]): [string, DeepResult] {
-  return [`${server.source}::${server.name}`, { server: server.name, source: server.source, status: "ok", tools }];
+/** `npx -y pkg` → a server with that command line. */
+export function launch(line: string, overrides: Partial<ParsedServer> = {}): ParsedServer {
+  const [command, ...args] = line.split(" ");
+  return makeServer({ command, args, ...overrides });
 }

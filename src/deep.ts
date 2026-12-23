@@ -7,22 +7,26 @@ const PROTOCOL_VERSION = "2024-11-05";
 const MAX_BYTES = 2_000_000;
 
 /**
- * A deliberately minimal MCP client: it only ever calls `initialize` and
- * `tools/list`, never executes any tool. Deep mode exists to read metadata,
- * not to drive servers.
+ * A small MCP client that calls `initialize` and `tools/list`, and never a tool.
  *
- * Stdio accepts both newline-delimited JSON and legacy Content-Length frames.
- * HTTP speaks streamable HTTP (session header included). SSE uses the classic
- * endpoint event. Credentials are not sent to non-local plain HTTP servers.
+ * Stdio accepts newline-delimited JSON and the older Content-Length frames.
+ * HTTP speaks streamable HTTP with its session header. SSE waits for the endpoint event.
+ * Credentials are not sent to a remote server over plain HTTP.
  */
 
-export const DEFAULT_TIMEOUT_MS = 10_000;
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
+/**
+ * What a server gets from your environment: enough to start, and the proxy and registry settings
+ * npx and uvx need to download a package. Your tokens are not passed on.
+ */
+const PASSED_ENV =
+  /^(PATH|PATHEXT|HOME|LANG|TMPDIR|TEMP|TMP|SYSTEMROOT|COMSPEC|USERPROFILE|APPDATA|LOCALAPPDATA|PROGRAMFILES|(HTTPS?|NO|ALL)_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_(FILE|DIR)|(NPM_CONFIG|UV)_((HTTPS?_)?PROXY|NOPROXY|REGISTRY|USERCONFIG|CACHE(_DIR)?|CAFILE|(DEFAULT_)?INDEX(_URL)?))$/i;
 
 function minimalEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
   const base: Record<string, string> = {};
-  for (const key of ["PATH", "HOME", "LANG", "TMPDIR", "SYSTEMROOT", "COMSPEC", "USERPROFILE", "APPDATA"]) {
-    const value = process.env[key];
-    if (value !== undefined) base[key] = value;
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && PASSED_ENV.test(key)) base[key] = value;
   }
   return { ...base, ...extra };
 }
@@ -36,7 +40,7 @@ interface JsonRpcMessage {
   error?: unknown;
 }
 
-export function tryParseMessage(text: string): JsonRpcMessage | null {
+function tryParseMessage(text: string): JsonRpcMessage | null {
   const trimmed = text.trim();
   if (trimmed.length === 0 || !trimmed.startsWith("{")) return null;
   try {
@@ -75,7 +79,7 @@ function extractTools(result: unknown): DeepTool[] {
   return out;
 }
 
-export interface StdioTake {
+interface StdioTake {
   buffer: Buffer;
   messages: JsonRpcMessage[];
   error?: string;
@@ -180,7 +184,7 @@ function enumerateStdio(server: ParsedServer, timeoutMs: number, clientVersion: 
     };
 
     const timer = setTimeout(
-      () => finish("timeout", `no response within ${timeoutMs}ms — use --timeout to adjust`),
+      () => finish("timeout", `no answer within ${timeoutMs / 1000}s (raise it with --timeout)`),
       timeoutMs,
     );
 
@@ -255,12 +259,8 @@ function enumerateStdio(server: ParsedServer, timeoutMs: number, clientVersion: 
 }
 
 /**
- * Effective request headers. Codex configs reference credentials
- * indirectly — `bearer_token_env_var` names an env var holding the token,
- * `env_http_headers` maps header names to env var names — so resolve them
- * here, at request time. Keeping resolved values out of `server.headers`
- * matters: static rules would otherwise report an env-var reference (the
- * recommended practice) as a stored credential.
+ * Request headers, with the variables that Codex configs name (`bearer_token_env_var`,
+ * `env_http_headers`) filled in. Kept out of `server.headers` so that rules do not report them.
  */
 export function resolvedHeaders(server: ParsedServer): Record<string, string> {
   const headers: Record<string, string> = { ...(server.headers ?? {}) };
@@ -283,7 +283,7 @@ export function resolvedHeaders(server: ParsedServer): Record<string, string> {
   return headers;
 }
 
-export interface DeepRequest {
+interface DeepRequest {
   url: string;
   headers: Record<string, string>;
   /** True when credential headers or URL userinfo were removed. */
@@ -376,7 +376,7 @@ async function readRpcMessage(response: Response, id: number, signal: AbortSigna
   throw new Error("response did not include the JSON-RPC result");
 }
 
-export interface SseEvent {
+interface SseEvent {
   event: string;
   data: string;
 }
@@ -458,7 +458,7 @@ async function enumerateHttp(server: ParsedServer, timeoutMs: number, clientVers
     return {
       ...base,
       status: aborted ? "timeout" : "error",
-      error: aborted ? `no response within ${timeoutMs}ms — use --timeout to adjust` : message,
+      error: aborted ? `no answer within ${timeoutMs / 1000}s (raise it with --timeout)` : message,
       warning,
     };
   } finally {
@@ -596,7 +596,7 @@ async function enumerateSse(server: ParsedServer, timeoutMs: number, clientVersi
     return {
       ...base,
       status: aborted ? "timeout" : "error",
-      error: aborted ? `no response within ${timeoutMs}ms — use --timeout to adjust` : message,
+      error: aborted ? `no answer within ${timeoutMs / 1000}s (raise it with --timeout)` : message,
       warning,
     };
   } finally {

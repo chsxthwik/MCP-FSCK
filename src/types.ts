@@ -10,7 +10,7 @@ export const SEVERITY_ORDER: Record<Severity, number> = {
   info: 0,
 };
 
-export type Transport = "stdio" | "http" | "sse";
+type Transport = "stdio" | "http" | "sse";
 
 /** A normalized MCP server entry from any client config format. */
 export interface ParsedServer {
@@ -31,10 +31,10 @@ export interface ParsedServer {
   raw: unknown;
 }
 
-/** A server entry that is present in the file but must not be launched or audited. */
+/** An entry that is in the file but was not checked. */
 export interface SkippedServer {
   name: string;
-  reason: "disabled";
+  reason: "disabled" | "no command or url";
 }
 
 export interface ConfigFile {
@@ -42,7 +42,6 @@ export interface ConfigFile {
   client: string;
   exists: boolean;
   servers: ParsedServer[];
-  /** entries with enabled=false / disabled=true — listed, never scanned or started */
   skipped?: SkippedServer[];
   /** parse error, if the file exists but could not be read/parsed */
   error?: string;
@@ -82,14 +81,6 @@ export interface Finding {
   deep?: boolean;
 }
 
-export interface RuleMeta {
-  id: string;
-  name: string;
-  severity: Severity;
-  scope: "static" | "deep";
-  description: string;
-  remediation: string;
-}
 
 export interface ScanOptions {
   deep: boolean;
@@ -105,7 +96,7 @@ export interface ScanOptions {
 
 /** One suppression entry in a `.mcp-fsck.json` baseline file. */
 export interface IgnoreEntry {
-  /** exact rule id, e.g. "MCP005" */
+  /** exact rule id, e.g. "MCP004" */
   rule?: string;
   /** server name, or "*" for any */
   server?: string;
@@ -131,8 +122,8 @@ export interface ScanSummary {
   findings: Record<Severity, number>;
   /** findings suppressed by a baseline file */
   suppressed: number;
-  /** same letter the terminal prints on the first line */
-  grade: GradeLetter;
+  /** the worst server's grade, or null when there was nothing to grade */
+  grade: GradeLetter | null;
   score: number;
   /** servers present in the files but marked enabled=false / disabled=true */
   disabled: number;
@@ -146,11 +137,11 @@ export interface ScanResult {
   findings: Finding[];
   /** findings suppressed by a baseline file (reported, not counted) */
   suppressed?: Finding[];
-  /** rule crashes and deep-mode notes that did not become findings */
+  /** rule crashes and deep mode notes */
   warnings: string[];
   /** baseline file applied to this scan, when one was loaded */
   baselinePath?: string;
-  /** file grades (no server) and per-server grades, same numbers the terminal prints */
+  /** one row per file (no `server`) and one per server */
   grades: GradedTarget[];
   summary: ScanSummary;
 }
@@ -171,4 +162,17 @@ export interface RuleContext {
   deep: Map<string, DeepResult>;
 }
 
-export type RuleFn = (server: ParsedServer, context: RuleContext) => RawFinding[];
+export interface Rule {
+  id: string;
+  name: string;
+  /** used when a finding does not set its own */
+  severity: Severity;
+  scope: "static" | "deep";
+  description: string;
+  /** used when a finding does not set its own */
+  remediation: string;
+  /** once per server */
+  run?: (server: ParsedServer, context: RuleContext) => RawFinding[];
+  /** once per file */
+  runConfig?: (config: ConfigFile) => RawFinding[];
+}

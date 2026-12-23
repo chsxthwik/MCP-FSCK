@@ -30,10 +30,10 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     expect(proc.stdout).toContain("MCP002");
     expect(proc.stdout).toContain("MCP001");
     expect(proc.stdout).toContain("redacted"); // secrets never printed raw
-    expect(proc.stdout).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(proc.stdout).not.toContain("ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890");
   });
 
-  it.skipIf(!distExists)("exits 0 with grade A for a clean config", () => {
+  it.skipIf(!distExists)("exits 0 with an A for a clean config", () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-fsck-test-"));
     const config = join(dir, "clean.json");
     writeFileSync(
@@ -42,7 +42,7 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     );
     const proc = run(["scan", config, "--fail-on", "low"]);
     expect(proc.status).toBe(0);
-    expect(proc.stdout).toContain("grade A");
+    expect(proc.stdout).toContain("A  1 server, nothing to report");
   });
 
   it.skipIf(!distExists)("emits valid redacted JSON and honors --fail-on none", () => {
@@ -59,7 +59,6 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     expect(parsed.summary.findings.critical).toBeGreaterThan(0);
     // credential-shaped env values must be redacted in JSON output
     const raw = JSON.stringify(parsed);
-    expect(raw).not.toContain("AKIAIOSFODNN7EXAMPLE");
     expect(raw).not.toContain("ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890");
     expect(raw).not.toContain("super-secret-token-value-123456");
     expect(raw).toContain("redacted");
@@ -105,7 +104,7 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
   it.skipIf(!distExists)("exits 2 when an explicit config path does not exist", () => {
     const proc = run(["scan", join(tmpdir(), "missing-mcp-fsck.json")]);
     expect(proc.status).toBe(2);
-    expect(proc.stderr).toContain("config not found");
+    expect(proc.stderr).toContain("file not found");
   });
 
   it.skipIf(!distExists)("fails the gate when a config cannot be parsed", () => {
@@ -115,7 +114,7 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     const proc = run(["scan", config, "--fail-on", "high"]);
     expect(proc.status).toBe(1);
     expect(proc.stdout).toContain("MCP017");
-    expect(proc.stderr).toContain("fail-on is high");
+    expect(proc.stderr).toContain("Failed: 1 finding at high or worse");
   });
 
   it.skipIf(!distExists)("redacts credential arguments and URL userinfo in JSON output", () => {
@@ -150,13 +149,13 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     expect(run(["scan", config, "--write-baseline", baseline]).status).toBe(0);
     const again = run(["scan", config, "--baseline", baseline, "--fail-on", "high"]);
     expect(again.status).toBe(0);
-    expect(again.stdout).toContain("suppressed");
+    expect(again.stdout).toContain("accepted in");
   });
 
   it.skipIf(!distExists)("exits 2 on an unknown --fail-on value", () => {
     const proc = run(["scan", BAD_CONFIG, "--fail-on", "nope"]);
     expect(proc.status).toBe(2);
-    expect(proc.stderr).toContain("invalid --fail-on");
+    expect(proc.stderr).toContain("--fail-on takes one of");
   });
 
   it.skipIf(!distExists)("passes the clean example and fails the risky example", () => {
@@ -166,8 +165,7 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     writeFileSync(cleanPath, readFileSync(join(ROOT, "examples", "clean.mcp.json")), { mode: 0o644 });
     const clean = run(["scan", cleanPath, "--fail-on", "high"]);
     expect(clean.status, clean.stdout).toBe(0);
-    expect(clean.stdout).toContain("overall grade");
-    expect(clean.stdout).toContain("grade A");
+    expect(clean.stdout).toContain("A  1 server, nothing to report");
     const risky = run(["scan", join(ROOT, "examples", "risky.mcp.json"), "--fail-on", "high"]);
     expect(risky.status).toBe(1);
     expect(risky.stdout).toContain("MCP002");
@@ -205,7 +203,7 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     expect(proc.stdout).not.toContain(generic);
     const missing = run(["list", join(dir, "missing.json")]);
     expect(missing.status).toBe(2);
-    expect(missing.stderr).toContain("config not found");
+    expect(missing.stderr).toContain("file not found");
   });
 
   it.skipIf(!distExists)("fails the default gate on a query-string token and redacts it", () => {
@@ -226,8 +224,8 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     const proc = run(["scan", config, "--deep", "--fail-on", "high", "--timeout", "4000"]);
     expect(proc.status).toBe(0);
     expect(proc.stdout).toContain("MCP018");
-    expect(proc.stdout).toContain("overall grade A");
-    expect(proc.stdout).not.toContain("no findings");
+    expect(proc.stdout).toContain("1 info in 1 server");
+    expect(proc.stdout).not.toContain("nothing to report");
   });
 
   it.skipIf(!distExists)("puts the overall grade in JSON and names disabled servers without scanning them", () => {
@@ -253,20 +251,18 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     );
     const scan = run(["scan", config, "--fail-on", "high"]);
     expect(scan.status).toBe(0);
-    expect(scan.stdout).toContain("disabled, not scanned");
-    expect(scan.stdout).toContain("1 disabled");
+    expect(scan.stdout).toContain("disabled, not checked: updater");
     expect(scan.stdout).not.toContain("MCP002");
     const listed = run(["list", config]);
-    expect(listed.stdout).toContain("updater (disabled, not scanned)");
+    expect(listed.stdout).toContain("updater: disabled");
     expect(listed.stdout).toContain("kept");
   });
 
   it.skipIf(!distExists)("prints one rule in full and rejects an unknown id", () => {
     const one = run(["rules", "MCP008"]);
     expect(one.status).toBe(0);
-    expect(one.stdout).toContain("broad-filesystem-scope");
-    expect(one.stdout).toContain("severity");
-    expect(one.stdout).toContain("project directories");
+    expect(one.stdout).toContain("whole-disk-access");
+    expect(one.stdout).toContain("project folders");
     const missing = run(["rules", "MCP999"]);
     expect(missing.status).toBe(2);
     expect(missing.stderr).toContain("unknown rule");
@@ -282,7 +278,7 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     const proc = run(["scan", config, "--deep", "--fail-on", "low"], 60_000);
     expect(proc.status).toBe(0);
     expect(proc.stdout).toContain("2 tools");
-    expect(proc.stdout).toContain("grade A");
+    expect(proc.stdout).toContain("A  1 server, nothing to report");
   });
 
   it.skipIf(!distExists)("writes a cwd-relative baseline that still suppresses on the next scan", () => {
@@ -296,21 +292,32 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
     expect(JSON.stringify(baseline)).not.toContain(dir);
     const again = run(["scan", "mcp.json", "--baseline", "accepted.json", "--fail-on", "high"], 30_000, dir);
     expect(again.status).toBe(0);
-    expect(again.stdout).toContain("suppressed");
+    expect(again.stdout).toContain("accepted in");
   });
 
   it.skipIf(!distExists)("names the baseline file that suppressed findings", () => {
     const dir = mkdtempSync(join(tmpdir(), "mcp-fsck-base-name-"));
     const config = join(dir, "mcp.json");
     const baseline = join(dir, "accepted.json");
-    writeFileSync(config, JSON.stringify({ mcpServers: { up: { command: "sh", args: ["-c", "echo ok"] } } }));
+    writeFileSync(config, JSON.stringify({ mcpServers: { up: { command: "sh", args: ["-c", "echo ok; node server.js"] } } }));
     const wrote = run(["scan", config, "--write-baseline", baseline]);
     expect(wrote.status).toBe(0);
     expect(wrote.stdout).toContain("MCP002");
-    expect(wrote.stdout).toContain(`Wrote baseline ${baseline}`);
+    expect(wrote.stderr).toContain(`Accepted 1 finding in ${baseline}`);
     const again = run(["scan", config, "--baseline", baseline, "--fail-on", "high"]);
     expect(again.status).toBe(0);
-    expect(again.stdout).toContain("suppressed by");
+    expect(again.stdout).toContain("accepted in");
     expect(again.stdout).toContain(baseline);
+  });
+
+  it.skipIf(!distExists)("runs as a GitHub Action", () => {
+    const sarif = join(mkdtempSync(join(tmpdir(), "mcp-fsck-action-")), "out.sarif");
+    const action = (inputs: Record<string, string>) =>
+      spawnSync(process.execPath, [join(ROOT, "action.js")], { cwd: ROOT, encoding: "utf8", env: { ...process.env, ...inputs } });
+    const files = "examples/clean.mcp.json\n\nexamples/risky.mcp.json\n";
+    expect(action({ INPUT_FILES: files, "INPUT_FAIL-ON": "high", INPUT_SARIF: sarif }).status).toBe(1);
+    expect(JSON.parse(readFileSync(sarif, "utf8")).version).toBe("2.1.0");
+    expect(action({ INPUT_FILES: files, "INPUT_FAIL-ON": "none", INPUT_SARIF: "" }).status).toBe(0);
+    expect(action({ INPUT_FILES: "missing.json", "INPUT_FAIL-ON": "high" }).status).toBe(2);
   });
 });

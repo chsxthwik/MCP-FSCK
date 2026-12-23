@@ -9,4 +9,4 @@ about: A wrong finding, a missed finding, or a crash
 
 **Expected:**
 
-**Version** (`node dist/cli.js --version`) and Node version:
+**Version** (`mcp-fsck --version`) and Node version:

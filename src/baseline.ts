@@ -11,7 +11,7 @@ import type { Finding, IgnoreEntry } from "./types.js";
  * the config file path, a `~/` path, or a path relative to the working
  * directory). An entry with no fields matches nothing.
  */
-export interface Baseline {
+interface Baseline {
   ignore: IgnoreEntry[];
 }
 

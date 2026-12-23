@@ -1,6 +1,6 @@
 name: MCP audit
 
-# Runs mcp-fsck on its own examples and uploads the SARIF report to code scanning.
+# Runs the action in this repository on the examples.
 
 on:
   push:
@@ -16,16 +16,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - name: Clean example passes
+        uses: ./
         with:
-          node-version: 26
-      - run: npm ci
-      - run: npm run build
-      # the clean example must pass the high-severity gate
-      - run: node dist/cli.js scan examples/clean.mcp.json --fail-on high
-      # the risky example produces findings for the SARIF upload
-      - run: node dist/cli.js scan examples/risky.mcp.json --fail-on none --sarif results.sarif
+          files: examples/clean.mcp.json
+      - name: Risky example fails
+        id: risky
+        continue-on-error: true
+        uses: ./
+        with:
+          files: examples/risky.mcp.json
+          sarif: results.sarif
+      - name: Confirm that it failed
+        run: test "${{ steps.risky.outcome }}" = failure
       - uses: github/codeql-action/upload-sarif@v4
-        if: always()
         with:
           sarif_file: results.sarif

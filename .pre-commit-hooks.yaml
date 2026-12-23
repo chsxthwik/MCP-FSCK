@@ -1,0 +1,6 @@
+- id: mcp-fsck
+  name: mcp-fsck
+  description: Check MCP server configs
+  entry: mcp-fsck
+  language: node
+  files: (^|/)(\.?mcp\.json|mcp_config\.json|opencode\.jsonc?|\.codex/config\.toml|\.(gemini|zed)/settings\.json)$

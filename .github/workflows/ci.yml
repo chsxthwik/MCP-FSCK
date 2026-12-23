@@ -18,8 +18,9 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run build
       - run: npm test
+      - name: dist matches the source
+        run: git diff --exit-code dist
       # install the package the way a user would and run its command
       - name: Packed install
         run: |

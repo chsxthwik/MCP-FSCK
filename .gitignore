@@ -1,9 +1,7 @@
 node_modules/
-dist/
 coverage/
 *.log
 .DS_Store
 results.sarif
 .env
 *.tgz
-.mcp-fsck.local.json
