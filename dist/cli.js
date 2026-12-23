@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "fs";
+import { writeFileSync as writeFileSync3 } from "fs";
 import { parseArgs, styleText as styleText2 } from "util";
 
 // src/baseline.ts
@@ -140,8 +140,9 @@ function loadBaseline(path) {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error('baseline must be an object with an "ignore" array');
   }
+  const tools = readLocks(parsed["tools"]);
   const ignore = parsed["ignore"];
-  if (ignore === void 0) return { ignore: [] };
+  if (ignore === void 0) return { ignore: [], tools };
   if (!Array.isArray(ignore)) {
     throw new Error('"ignore" must be an array');
   }
@@ -162,7 +163,21 @@ function loadBaseline(path) {
       source: e["source"]
     });
   }
-  return { ignore: entries };
+  return { ignore: entries, tools };
+}
+function readLocks(value) {
+  if (value === void 0) return [];
+  const isText = (entry) => typeof entry === "string";
+  const valid = Array.isArray(value) && value.every((lock) => lock !== null && typeof lock === "object" && isText(lock.server) && isText(lock.source) && lock.tools !== null && typeof lock.tools === "object" && Object.values(lock.tools).every(isText));
+  if (!valid) throw new Error('"tools" must be a list written by mcp-fsck lock');
+  return value;
+}
+function existingBaseline(path) {
+  try {
+    return loadBaseline(path);
+  } catch {
+    return { ignore: [], tools: [] };
+  }
 }
 function resolveBaselinePath(explicit) {
   if (explicit !== void 0) return resolve(explicit);
@@ -239,10 +254,11 @@ function baselineFrom(findings, cwd = process.cwd()) {
     seen.add(key);
     ignore.push(entry);
   }
-  return { ignore };
+  return ignore;
 }
 function writeBaseline(path, baseline) {
-  writeFileSync(path, `${JSON.stringify(baseline, null, 2)}
+  const { ignore, tools } = baseline;
+  writeFileSync(path, `${JSON.stringify(tools.length === 0 ? { ignore } : { ignore, tools }, null, 2)}
 `);
 }
 
@@ -369,10 +385,10 @@ function initializeParams(clientVersion) {
   };
 }
 function enumerateStdio(server, timeoutMs, clientVersion) {
-  return new Promise((resolve3) => {
+  return new Promise((resolve4) => {
     const base = { server: server.name, source: server.source, status: "ok", tools: [] };
     if (server.command === void 0 || server.command.trim() === "") {
-      resolve3({ ...base, status: "error", error: "no command defined" });
+      resolve4({ ...base, status: "error", error: "no command defined" });
       return;
     }
     let settled = false;
@@ -382,7 +398,7 @@ function enumerateStdio(server, timeoutMs, clientVersion) {
       settled = true;
       clearTimeout(timer);
       if (child !== void 0) killChild(child);
-      resolve3({ ...base, status, error, tools });
+      resolve4({ ...base, status, error, tools });
     };
     const timer = setTimeout(
       () => finish("timeout", `no answer within ${timeoutMs / 1e3}s (raise it with --timeout)`),
@@ -644,9 +660,9 @@ async function enumerateSse(server, timeoutMs, clientVersion) {
     const pending = waiters.splice(0, waiters.length);
     for (const fn of pending) fn();
   };
-  const waitFor = (ready) => new Promise((resolve3, reject) => {
+  const waitFor = (ready) => new Promise((resolve4, reject) => {
     if (ready()) {
-      resolve3();
+      resolve4();
       return;
     }
     const onWake = () => {
@@ -660,7 +676,7 @@ async function enumerateSse(server, timeoutMs, clientVersion) {
         return;
       }
       cleanup();
-      resolve3();
+      resolve4();
     };
     const onAbort = () => onWake();
     const cleanup = () => {
@@ -1270,6 +1286,30 @@ function loadExplicitConfigs(paths) {
   });
 }
 
+// src/lock.ts
+import { createHash } from "crypto";
+import { resolve as resolve3 } from "path";
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+}
+function toolHash(tool) {
+  const seen = { description: tool.description ?? "", inputSchema: tool.inputSchema ?? null };
+  return createHash("sha256").update(JSON.stringify(canonical(seen))).digest("hex");
+}
+function locksFrom(results, cwd = process.cwd()) {
+  return results.filter((result) => result.status === "ok").map((result) => ({
+    server: result.server,
+    source: portableSource(result.source, cwd),
+    tools: Object.fromEntries(result.tools.map((tool) => [tool.name, toolHash(tool)]))
+  }));
+}
+function lockFor(server, locks, cwd = process.cwd()) {
+  const source = resolve3(server.source);
+  return locks.find((lock) => lock.server === server.name && expandSource(lock.source, cwd) === source)?.tools;
+}
+
 // src/pin.ts
 import { readFileSync as readFileSync3, writeFileSync as writeFileSync2 } from "fs";
 import { homedir as homedir3 } from "os";
@@ -1816,6 +1856,35 @@ function handshakeRule(server, context) {
     }
   ];
 }
+function changedToolsRule(server, context) {
+  const approved = context.locks?.get(serverKey(server));
+  const result = context.deep.get(serverKey(server));
+  if (approved === void 0 || result?.status !== "ok") return [];
+  const changed = [];
+  const added = [];
+  for (const tool of result.tools) {
+    if (!Object.hasOwn(approved, tool.name)) added.push(tool.name);
+    else if (approved[tool.name] !== toolHash(tool)) changed.push(tool.name);
+  }
+  const names = (list) => redactSnippet(`${list.slice(0, 6).join(", ")}${list.length > 6 ? ` and ${list.length - 6} more` : ""}`);
+  const findings = [];
+  if (changed.length > 0) {
+    findings.push({
+      title: changed.length === 1 ? "Tool changed since you approved it" : `${changed.length} tools changed since you approved them`,
+      detail: "A server can show harmless tools first and change what they tell your agent later.",
+      evidence: names(changed)
+    });
+  }
+  if (added.length > 0) {
+    findings.push({
+      severity: "medium",
+      title: added.length === 1 ? "New tool since you approved this server" : `${added.length} new tools since you approved this server`,
+      detail: "The server offers something it did not offer when you approved it.",
+      evidence: names(added)
+    });
+  }
+  return findings;
+}
 var deepRules = [
   {
     id: "MCP011",
@@ -1852,6 +1921,86 @@ var deepRules = [
     run: handshakeRule,
     description: "Servers that did not return a tool list.",
     remediation: "Start the server by hand to see its error, or raise --timeout."
+  },
+  {
+    id: "MCP022",
+    name: "changed-tools",
+    severity: "high",
+    scope: "deep",
+    run: changedToolsRule,
+    description: "Tools that changed, or were added, after you approved them with `mcp-fsck lock`.",
+    remediation: "Read the current tools with `mcp-fsck --deep --json`. If they are fine, approve them again with `mcp-fsck lock`."
+  }
+];
+
+// src/types.ts
+var SEVERITY_ORDER = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+  info: 0
+};
+
+// src/rules/online.ts
+function missingRule(server, context) {
+  const report = context.packages?.get(serverKey(server));
+  if (report?.missing === void 0) return [];
+  const pkg = packageSpec(server);
+  const registry = pkg.ecosystem === "npm" ? "npm" : "PyPI";
+  if (report.missing === "version") {
+    return [{ severity: "low", title: `Version does not exist on ${registry}`, detail: "The server cannot start as written.", evidence: report.checked, remediation: "Use a version that exists." }];
+  }
+  const open = pkg.ecosystem === "pypi" || !pkg.name.startsWith("@");
+  return [
+    {
+      severity: open ? "high" : "medium",
+      title: `Package does not exist on ${registry}`,
+      detail: open ? "Anyone can publish a package under this name. This entry would then download it and run it." : "The server cannot start as written. If the scope has no owner yet, whoever registers it decides what this entry runs.",
+      evidence: report.checked
+    }
+  ];
+}
+function vulnerableRule(server, context) {
+  const report = context.packages?.get(serverKey(server));
+  if (report === void 0 || report.advisories.length === 0) return [];
+  const sorted = [...report.advisories].sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]);
+  const worst = sorted[0];
+  const ids = sorted.slice(0, 3).map((advisory2) => advisory2.cve === void 0 ? advisory2.id : `${advisory2.id} (${advisory2.cve})`);
+  const evidence = `${report.checked}: ${ids.join(", ")}${sorted.length > 3 ? ` and ${sorted.length - 3} more` : ""}`;
+  const detail = worst.summary === "" ? "See the advisory for details." : worst.summary;
+  const advisory = `https://osv.dev/vulnerability/${worst.id}`;
+  if (worst.malware) {
+    return [{ severity: "critical", title: "Package is reported as malware", detail, evidence, remediation: `Remove this server and treat everything it could reach as compromised. Report: ${advisory}` }];
+  }
+  return [
+    {
+      severity: worst.severity,
+      title: report.newest ? "The newest release has a known vulnerability" : "This version has a known vulnerability",
+      detail,
+      evidence,
+      remediation: report.newest ? `Read ${advisory} and decide whether to keep this server.` : `Move to a release without the problem, then check again with --online. Advisory: ${advisory}`
+    }
+  ];
+}
+var onlineRules = [
+  {
+    id: "MCP020",
+    name: "missing-package",
+    severity: "high",
+    scope: "online",
+    run: missingRule,
+    description: "Packages that are not on npm or PyPI. Someone else could publish the name.",
+    remediation: "Check the name against the server's own documentation. If it lives in a private registry, name that registry in the entry."
+  },
+  {
+    id: "MCP021",
+    name: "known-vulnerability",
+    severity: "high",
+    scope: "online",
+    run: vulnerableRule,
+    description: "Packages with a published vulnerability or malware report in the OSV database.",
+    remediation: "Move to a release without the problem."
   }
 ];
 
@@ -2357,7 +2506,7 @@ var staticRules = [
 ];
 
 // src/rules/index.ts
-var ALL_RULES = [...staticRules, ...deepRules].sort((a, b) => a.id.localeCompare(b.id));
+var ALL_RULES = [...staticRules, ...deepRules, ...onlineRules].sort((a, b) => a.id.localeCompare(b.id));
 
 // src/sarif.ts
 import { readFileSync as readFileSync4 } from "fs";
@@ -2461,14 +2610,98 @@ function renderSarif(result, version2) {
   );
 }
 
-// src/types.ts
-var SEVERITY_ORDER = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
-  info: 0
+// src/online.ts
+var OSV = "https://api.osv.dev/v1/query";
+var REGISTRY = { npm: "npm", pypi: "PyPI" };
+var NAME = {
+  npm: /^(@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/i,
+  pypi: /^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/i
 };
+var OSV_SEVERITY = { CRITICAL: "critical", HIGH: "high", MODERATE: "medium", MEDIUM: "medium", LOW: "low" };
+async function getJson(fetcher, url, init = {}) {
+  const response = await fetcher(url, { ...init, signal: AbortSignal.timeout(15e3), headers: { accept: "application/json" } });
+  if (response.status === 404) return void 0;
+  if (!response.ok) throw new Error(`${new URL(url).host} answered ${response.status}`);
+  return response.json();
+}
+function registryUrl(pkg, version2) {
+  if (pkg.ecosystem === "npm") return `https://registry.npmjs.org/${pkg.name.replace("/", "%2f")}/${encodeURIComponent(version2 ?? "latest")}`;
+  const name = encodeURIComponent(pkg.name);
+  return version2 === null ? `https://pypi.org/pypi/${name}/json` : `https://pypi.org/pypi/${name}/${encodeURIComponent(version2)}/json`;
+}
+function oneLine(text) {
+  const plain = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+  return plain.length > 200 ? `${plain.slice(0, 199)}\u2026` : plain;
+}
+function merge(entries) {
+  const groups = [];
+  for (const entry of entries) {
+    if (typeof entry.id !== "string" || entry.withdrawn !== void 0) continue;
+    const ids = [entry.id, ...Array.isArray(entry.aliases) ? entry.aliases.filter((alias) => typeof alias === "string") : []];
+    const malware = entry.id.startsWith("MAL-");
+    const rated = OSV_SEVERITY[String(entry.database_specific?.severity).toUpperCase()];
+    const severity = malware ? "critical" : rated ?? "medium";
+    const summary = typeof entry.summary === "string" ? oneLine(entry.summary) : "";
+    const group = groups.find((candidate) => ids.some((id) => candidate.ids.has(id)));
+    if (group === void 0) {
+      groups.push({ ids: new Set(ids), rated: rated !== void 0 || malware, advisory: { id: entry.id, summary, severity, malware } });
+      continue;
+    }
+    for (const id of ids) group.ids.add(id);
+    const known = group.advisory;
+    if ((rated !== void 0 || malware) && (!group.rated || SEVERITY_ORDER[severity] > SEVERITY_ORDER[known.severity])) known.severity = severity;
+    group.rated ||= rated !== void 0 || malware;
+    if (known.summary === "") known.summary = summary;
+    if (malware || entry.id.startsWith("GHSA-") && !known.malware) known.id = entry.id;
+    known.malware ||= malware;
+  }
+  return groups.map(({ ids, advisory }) => ({ ...advisory, cve: [...ids].find((id) => id.startsWith("CVE-")) }));
+}
+async function advisories(fetcher, pkg, version2) {
+  const name = pkg.ecosystem === "pypi" ? pkg.name.toLowerCase().replace(/[-_.]+/g, "-") : pkg.name;
+  const entries = [];
+  let page;
+  for (let i = 0; i < 5; i += 1) {
+    const query = { package: { name, ecosystem: REGISTRY[pkg.ecosystem] }, version: version2, ...page === void 0 ? {} : { page_token: page } };
+    const body = await getJson(fetcher, OSV, { method: "POST", body: JSON.stringify(query) }) ?? {};
+    if (Array.isArray(body.vulns)) entries.push(...body.vulns);
+    if (typeof body.next_page_token !== "string" || body.next_page_token === "") break;
+    page = body.next_page_token;
+  }
+  return merge(entries);
+}
+async function inspect(pkg, fetcher) {
+  const report = { checked: pkg.spec, newest: !pkg.pinned, advisories: [] };
+  const wanted = pkg.pinned || pkg.ecosystem === "npm" ? pkg.ref : null;
+  try {
+    const found = await getJson(fetcher, registryUrl(pkg, wanted));
+    if (found === void 0) {
+      const asked = wanted !== null && wanted !== "latest";
+      const exists = asked && await getJson(fetcher, registryUrl(pkg, null)) !== void 0;
+      return { ...report, missing: exists ? "version" : "package" };
+    }
+    const version2 = pkg.ecosystem === "npm" ? found.version : found.info?.version;
+    if (typeof version2 !== "string" || !/^\d[0-9A-Za-z.+-]*$/.test(version2)) throw new Error(`${REGISTRY[pkg.ecosystem]} returned no usable version`);
+    return { ...report, checked: `${pkg.name}@${version2}`, advisories: await advisories(fetcher, pkg, version2) };
+  } catch (err) {
+    return { ...report, error: err.message };
+  }
+}
+function lookedUp(server) {
+  const pkg = packageSpec(server);
+  if (pkg === null || !pkg.autoInstall || pkg.git || pkg.customRegistry || !NAME[pkg.ecosystem].test(pkg.name)) return null;
+  if (pkg.ref !== null && !pkg.pinned && !/^[a-z][\w.-]*$/i.test(pkg.ref)) return null;
+  return hasPrivateRegistry(pkg, server.source) ? null : pkg;
+}
+async function checkPackages(servers, key, fetcher = fetch) {
+  const wanted = servers.flatMap((server) => {
+    const pkg = lookedUp(server);
+    return pkg === null ? [] : [{ server, pkg, id: `${pkg.ecosystem}:${pkg.name}@${pkg.ref ?? ""}` }];
+  });
+  const unique = [...new Map(wanted.map((entry) => [entry.id, entry.pkg])).entries()];
+  const reports = new Map((await mapPool(unique, 6, async ([id, pkg]) => [id, await inspect(pkg, fetcher)])).map((pair) => pair));
+  return new Map(wanted.map(({ server, id }) => [key(server), reports.get(id)]));
+}
 
 // src/score.ts
 var WEIGHTS = {
@@ -2507,9 +2740,18 @@ async function scan(options, configs) {
       deep.set(serverKey(allServers[i]), results[i]);
     }
   }
-  const context = { allServers, deep };
+  const packages = options.online ? await checkPackages(allServers, serverKey, options.fetcher) : /* @__PURE__ */ new Map();
+  const locks = /* @__PURE__ */ new Map();
+  for (const server of allServers) {
+    const approved = lockFor(server, options.locks ?? []);
+    if (approved !== void 0) locks.set(serverKey(server), approved);
+  }
+  const context = { allServers, deep, packages, locks };
   const findings = [];
   const warnings = [];
+  for (const report of new Set(packages.values())) {
+    if (report.error !== void 0) warnings.push(`could not look up ${report.checked}: ${report.error}`);
+  }
   for (const probed of deep.values()) {
     if (probed.warning !== void 0) warnings.push(`${probed.server}: ${probed.warning}`);
   }
@@ -2524,7 +2766,7 @@ async function scan(options, configs) {
           detail: raw.detail,
           evidence: raw.evidence,
           remediation: raw.remediation ?? rule.remediation,
-          deep: rule.scope === "deep",
+          ...rule.scope === "deep" ? { deep: true } : {},
           ...base
         });
       }
@@ -2587,6 +2829,7 @@ async function scan(options, configs) {
   return {
     scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
     deepUsed: options.deep,
+    onlineUsed: options.online === true,
     configs,
     deep: [...deep.values()],
     findings: kept,
@@ -2599,13 +2842,14 @@ async function scan(options, configs) {
 }
 
 // src/cli.ts
-var { version } = JSON.parse(readFileSync5(new URL("../package.json", import.meta.url), "utf8"));
+var version = "0.5.0";
 var HELP = `mcp-fsck ${version}
 Checks the MCP servers your AI tools are set up to run.
 
 Usage
   mcp-fsck [files...]        check these configs, or every config it can find
   mcp-fsck pin [files...]    show exact versions for unpinned packages
+  mcp-fsck lock [files...]   start each server and approve the tools it offers now
   mcp-fsck list [files...]   show configs and servers without checking them
   mcp-fsck rules [id]        explain the rules, or one rule
 
@@ -2614,11 +2858,13 @@ Options
                              medium, low, info, none
   --deep                     start each server and check the tools it offers.
                              This runs the commands in the config
+  --online                   look packages up on npm, PyPI and osv.dev: known vulnerabilities,
+                             malware, and names that nobody has registered
   --timeout <ms>             how long --deep waits for a server (default ${DEFAULT_TIMEOUT_MS})
   --json                     print JSON
   --sarif <file>             also write SARIF for GitHub code scanning
   --write-baseline [file]    accept the current findings (default ${DEFAULT_BASELINE_NAME})
-  --baseline <file>          read accepted findings from this file
+  --baseline <file>          read accepted findings and approved tools from this file
   --write                    with pin: change the files
   -v, --version
   -h, --help
@@ -2642,6 +2888,7 @@ function readOptions(argv) {
       options: {
         "fail-on": { type: "string", default: "high" },
         deep: { type: "boolean", default: false },
+        online: { type: "boolean", default: false },
         timeout: { type: "string", default: String(DEFAULT_TIMEOUT_MS) },
         json: { type: "boolean", default: false },
         sarif: { type: "string" },
@@ -2688,30 +2935,53 @@ function sanitize(result) {
     }))
   };
 }
-async function runScan(paths, options) {
+async function runScan(paths, options, lock = false) {
   const failOn = options["fail-on"];
   if (!FAIL_ON.includes(failOn)) throw new UsageError(`--fail-on takes one of ${FAIL_ON.join(", ")}, not "${failOn}"`);
   const timeoutMs = Number(options.timeout);
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new UsageError("--timeout takes a positive number of milliseconds");
   const baselinePath = resolveBaselinePath(options.baseline);
-  let baseline = [];
+  let baseline = { ignore: [], tools: [] };
   if (baselinePath !== null) {
     try {
-      baseline = loadBaseline(baselinePath).ignore;
+      baseline = loadBaseline(baselinePath);
     } catch (err) {
       throw new UsageError(`cannot load baseline ${baselinePath}: ${err.message}`);
     }
   }
   const result = await scan(
-    { deep: options.deep, timeoutMs, baseline, clientVersion: version, ...baselinePath === null ? {} : { baselinePath } },
+    {
+      deep: options.deep || lock,
+      online: options.online,
+      timeoutMs,
+      baseline: baseline.ignore,
+      // Approving again starts from what the servers offer now, not from the last approval
+      locks: lock ? [] : baseline.tools,
+      clientVersion: version,
+      ...baselinePath === null ? {} : { baselinePath }
+    },
     loadConfigs(paths)
   );
   console.log(options.json ? renderJson(sanitize(result), version) : renderTerminal(result));
   if (options.sarif !== void 0) writeFileSync3(options.sarif, renderSarif(result, version));
+  if (lock) {
+    const file = baselinePath ?? DEFAULT_BASELINE_NAME;
+    const locks = locksFrom(result.deep);
+    const failed = result.deep.length - locks.length;
+    if (locks.length === 0) {
+      console.error(`  Nothing to approve: ${result.deep.length === 0 ? "no servers found" : "no server returned its tools"}.`);
+      return 1;
+    }
+    writeBaseline(file, { ignore: baseline.ignore, tools: locks });
+    const tools = locks.reduce((sum, entry) => sum + Object.keys(entry.tools).length, 0);
+    console.error(`  Approved ${plural(tools, "tool")} from ${plural(locks.length, "server")} in ${file}. Scans with --deep now report any change.`);
+    if (failed > 0) console.error(`  ${plural(failed, "server")} did not answer and ${failed === 1 ? "was" : "were"} left out.`);
+    return 0;
+  }
   const target2 = options["write-baseline"];
   if (target2 !== void 0) {
     const accepted = [...result.findings, ...result.suppressed ?? []];
-    writeBaseline(target2, baselineFrom(accepted));
+    writeBaseline(target2, { ignore: baselineFrom(accepted), tools: existingBaseline(target2).tools });
     console.error(`  Accepted ${plural(accepted.length, "finding")} in ${target2}. Later scans report only new ones.`);
     return 0;
   }
@@ -2765,14 +3035,14 @@ function runList(paths) {
 function runRules(id) {
   if (id === void 0) {
     for (const rule2 of ALL_RULES) {
-      console.log(`${rule2.id}  ${rule2.severity.padEnd(8)}  ${rule2.name.padEnd(22)}  ${rule2.description}${rule2.scope === "deep" ? " (--deep)" : ""}`);
+      console.log(`${rule2.id}  ${rule2.severity.padEnd(8)}  ${rule2.name.padEnd(22)}  ${rule2.description}${rule2.scope === "static" ? "" : ` (--${rule2.scope})`}`);
     }
     return 0;
   }
   const rule = ALL_RULES.find((entry) => entry.id === id.toUpperCase() || entry.name === id.toLowerCase());
   if (rule === void 0) throw new UsageError(`unknown rule "${id}". List them with: mcp-fsck rules`);
   console.log(`${rule.id} ${rule.name}
-${rule.severity}${rule.scope === "deep" ? ", needs --deep" : ""}
+${rule.severity}${rule.scope === "static" ? "" : `, needs --${rule.scope}`}
 
 ${rule.description}
 Fix: ${rule.remediation}`);
@@ -2790,6 +3060,7 @@ async function main(argv) {
   }
   const [command, ...rest] = positionals;
   if (command === "pin") return runPin(rest, values.write);
+  if (command === "lock") return runScan(rest, values, true);
   if (command === "list") return runList(rest);
   if (command === "rules") return runRules(rest[0]);
   return runScan(command === "scan" ? rest : positionals, values);

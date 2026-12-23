@@ -2,17 +2,17 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { parseTolerantJson } from "./util.js";
-import type { Finding, IgnoreEntry } from "./types.js";
+import type { Finding, IgnoreEntry, ToolLock } from "./types.js";
 
 /**
- * Baseline suppressions: a `.mcp-fsck.json` file listing findings the user has
- * already reviewed and accepted. Entries match on any combination of
- * `rule` (exact rule id), `server` (name or "*") and `source` (substring of
- * the config file path, a `~/` path, or a path relative to the working
- * directory). An entry with no fields matches nothing.
+ * `.mcp-fsck.json` holds what the user has reviewed. `ignore` lists accepted findings: entries match
+ * on any combination of `rule` (exact id), `server` (name or "*") and `source` (part of the config
+ * path, a `~/` path, or a path relative to the working directory). An entry with no fields matches
+ * nothing. `tools` lists the tools approved with `mcp-fsck lock`.
  */
 interface Baseline {
   ignore: IgnoreEntry[];
+  tools: ToolLock[];
 }
 
 export const DEFAULT_BASELINE_NAME = ".mcp-fsck.json";
@@ -28,8 +28,9 @@ export function loadBaseline(path: string): Baseline {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new Error("baseline must be an object with an \"ignore\" array");
   }
+  const tools = readLocks((parsed as Record<string, unknown>)["tools"]);
   const ignore = (parsed as Record<string, unknown>)["ignore"];
-  if (ignore === undefined) return { ignore: [] };
+  if (ignore === undefined) return { ignore: [], tools };
   if (!Array.isArray(ignore)) {
     throw new Error("\"ignore\" must be an array");
   }
@@ -50,7 +51,26 @@ export function loadBaseline(path: string): Baseline {
       source: e["source"] as string | undefined,
     });
   }
-  return { ignore: entries };
+  return { ignore: entries, tools };
+}
+
+function readLocks(value: unknown): ToolLock[] {
+  if (value === undefined) return [];
+  const isText = (entry: unknown): entry is string => typeof entry === "string";
+  const valid =
+    Array.isArray(value) &&
+    value.every((lock) => lock !== null && typeof lock === "object" && isText(lock.server) && isText(lock.source) && lock.tools !== null && typeof lock.tools === "object" && Object.values(lock.tools).every(isText));
+  if (!valid) throw new Error('"tools" must be a list written by mcp-fsck lock');
+  return value as ToolLock[];
+}
+
+/** What the file holds now, or nothing when it is missing or unreadable. */
+export function existingBaseline(path: string): Baseline {
+  try {
+    return loadBaseline(path);
+  } catch {
+    return { ignore: [], tools: [] };
+  }
 }
 
 /** Resolve the baseline path: explicit flag, else `.mcp-fsck.json` in cwd. */
@@ -85,7 +105,7 @@ export function portableSource(source: string, cwd = process.cwd()): string {
   return abs;
 }
 
-function expandSource(source: string, cwd: string): string {
+export function expandSource(source: string, cwd: string): string {
   if (source === "~") return resolve(homedir());
   if (source.startsWith("~/") || source.startsWith("~\\")) return resolve(homedir(), source.slice(2));
   if (isAbsolute(source)) return resolve(source);
@@ -135,7 +155,7 @@ export function applyBaseline(
 }
 
 /** Build a baseline covering exactly the current findings (deduped). */
-export function baselineFrom(findings: Finding[], cwd = process.cwd()): Baseline {
+export function baselineFrom(findings: Finding[], cwd = process.cwd()): IgnoreEntry[] {
   const seen = new Set<string>();
   const ignore: IgnoreEntry[] = [];
   for (const f of findings) {
@@ -149,9 +169,10 @@ export function baselineFrom(findings: Finding[], cwd = process.cwd()): Baseline
     seen.add(key);
     ignore.push(entry);
   }
-  return { ignore };
+  return ignore;
 }
 
 export function writeBaseline(path: string, baseline: Baseline): void {
-  writeFileSync(path, `${JSON.stringify(baseline, null, 2)}\n`);
+  const { ignore, tools } = baseline;
+  writeFileSync(path, `${JSON.stringify(tools.length === 0 ? { ignore } : { ignore, tools }, null, 2)}\n`);
 }

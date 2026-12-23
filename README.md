@@ -20,10 +20,27 @@ npx --allow-git=root github:chsxthwik/MCP-FSCK
 
 That finds the configs for Claude, Cursor, VS Code, Codex, Gemini CLI and [others](#where-it-looks) on your machine and in the current project. It only reads files. Nothing is started and nothing is sent anywhere. (npm 12 blocks installs from GitHub unless you pass `--allow-git=root`.)
 
-To keep it around:
+## Install
+
+mcp-fsck is one JavaScript file with no dependencies. It needs Node 22.18 or newer and nothing else. It is published here on GitHub only. **It is not on npm, so a package called `mcp-fsck` there is not this project.**
+
+Download the file from the [latest release](https://github.com/chsxthwik/MCP-FSCK/releases/latest):
 
 ```bash
-npm install -g --allow-git=root github:chsxthwik/MCP-FSCK
+curl -fsSLO https://github.com/chsxthwik/MCP-FSCK/releases/latest/download/mcp-fsck.js
+node mcp-fsck.js
+```
+
+Each release is built by this repository's own workflow. You can check that with the GitHub CLI:
+
+```bash
+gh attestation verify mcp-fsck.js --repo chsxthwik/MCP-FSCK
+```
+
+Or install it as a command:
+
+```bash
+npm install -g --allow-git=root github:chsxthwik/MCP-FSCK#v0.5.0
 mcp-fsck
 ```
 
@@ -37,7 +54,9 @@ mcp-fsck
 | **Too much access** | File servers given `/` or your home folder, containers with the Docker socket or `--privileged` |
 | **Tools that skip the prompt** | `alwaysAllow: ["*"]`, `trust: true`, auto-approved delete and shell tools |
 | **Imposters** | Packages named like an official server, names with invisible or lookalike letters |
+| **Known-bad packages** (`--online`) | Versions with a published vulnerability, packages removed as malware, names that nobody has registered |
 | **Poisoned tools** (`--deep`) | Descriptions that order your agent to read private files or hide things from you |
+| **Tools that change later** (`--deep`) | A tool whose text or parameters changed after you approved it |
 
 `mcp-fsck rules` lists every rule, and `mcp-fsck rules MCP008` explains one.
 
@@ -57,6 +76,28 @@ mcp-fsck pin --write   # changes it
 
 Only the version changes. Comments and formatting stay as they are. It asks npm or PyPI for the current version, and it leaves private registries, version ranges and git sources to you.
 
+## Check packages against known vulnerabilities
+
+```bash
+mcp-fsck --online
+```
+
+Shortened output:
+
+```text
+   F  remote
+      CRITICAL This version has a known vulnerability MCP021
+               mcp-remote@0.1.15: GHSA-6xpm-ggf7-wc3p (CVE-2025-6514)
+               mcp-remote exposed to OS command injection via untrusted MCP server connections
+
+   D  ghost
+      HIGH     Package does not exist on npm MCP020
+               Anyone can publish a package under this name. This entry would then download it
+               and run it.
+```
+
+For each package a server downloads, this asks npm or PyPI which version would run and looks that version up in the [OSV database](https://osv.dev). It sends package names and versions, and nothing else from your configs. Private registries, git sources and local paths are skipped.
+
 ## Check every pull request
 
 ```yaml
@@ -70,22 +111,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: chsxthwik/MCP-FSCK@main
+      - uses: chsxthwik/MCP-FSCK@v0.5.0
 ```
+
+Findings are marked on the lines of the pull request and listed in the job summary. No code scanning setup is needed.
 
 | Input | Default | |
 |---|---|---|
 | `files` | found automatically | Config files to check, one per line |
 | `fail-on` | `high` | `critical`, `high`, `medium`, `low`, `info` or `none` |
 | `sarif` | | Path for a SARIF report you can upload to GitHub code scanning |
+| `online` | `false` | `true` also checks packages for known vulnerabilities |
 
-You should pin this too: replace `main` with a commit hash.
+To pin the action as strictly as it asks you to pin packages, replace `v0.5.0` with that release's commit hash.
 
 With [pre-commit](https://pre-commit.com):
 
 ```yaml
 - repo: https://github.com/chsxthwik/MCP-FSCK
-  rev: <commit hash>
+  rev: v0.5.0
   hooks:
     - id: mcp-fsck
 ```
@@ -103,6 +147,17 @@ This saves the current findings to `.mcp-fsck.json`. Later scans report only new
 ```
 
 `rule` is an exact id, `server` is a name or `*`, and `source` is part of the file path. An entry matches when all of its fields match.
+
+## Catch tools that change after you approve them
+
+A server can offer harmless tools on the day you add it and different ones later.
+
+```bash
+mcp-fsck lock      # start each server and save a hash of every tool it offers now
+mcp-fsck --deep    # later: report tools that changed or were added since then
+```
+
+The hashes go into `.mcp-fsck.json`, next to the accepted findings. When a change is fine, run `mcp-fsck lock` again.
 
 ## Look at the tools themselves
 
@@ -131,6 +186,8 @@ In December 2026 the rules were tuned on 630 public configs from GitHub (954 ser
 - 181 of the 630 configs start at least one unpinned package.
 - 13 contain what looks like a real credential.
 - 18 fail the default check, mostly for credentials or files that are not valid JSON.
+- With `--online`, 3 more run a package with a critical published vulnerability or one that npm removed as malware.
+- 9 name a package that does not exist on npm. One of those names is free for anyone to register.
 
 Twelve well-known servers, including Playwright, GitHub, Notion and Context7, were also checked with `--deep`. None was reported as poisoned.
 

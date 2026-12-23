@@ -1,5 +1,7 @@
 import { applyBaseline } from "./baseline.js";
 import { enumerateTools, mapPool } from "./deep.js";
+import { lockFor } from "./lock.js";
+import { checkPackages, type PackageReport } from "./online.js";
 import { serverKey } from "./rules/deep.js";
 import { ALL_RULES } from "./rules/index.js";
 import { scoreOf, worstOf, type Score } from "./score.js";
@@ -20,9 +22,19 @@ export async function scan(options: ScanOptions, configs: ConfigFile[]): Promise
     }
   }
 
-  const context: RuleContext = { allServers, deep };
+  const packages: Map<string, PackageReport> = options.online ? await checkPackages(allServers, serverKey, options.fetcher) : new Map();
+  const locks = new Map<string, Record<string, string>>();
+  for (const server of allServers) {
+    const approved = lockFor(server, options.locks ?? []);
+    if (approved !== undefined) locks.set(serverKey(server), approved);
+  }
+
+  const context: RuleContext = { allServers, deep, packages, locks };
   const findings: Finding[] = [];
   const warnings: string[] = [];
+  for (const report of new Set(packages.values())) {
+    if (report.error !== undefined) warnings.push(`could not look up ${report.checked}: ${report.error}`);
+  }
   for (const probed of deep.values()) {
     if (probed.warning !== undefined) warnings.push(`${probed.server}: ${probed.warning}`);
   }
@@ -38,7 +50,7 @@ export async function scan(options: ScanOptions, configs: ConfigFile[]): Promise
           detail: raw.detail,
           evidence: raw.evidence,
           remediation: raw.remediation ?? rule.remediation,
-          deep: rule.scope === "deep",
+          ...(rule.scope === "deep" ? { deep: true } : {}),
           ...base,
         });
       }
@@ -106,6 +118,7 @@ export async function scan(options: ScanOptions, configs: ConfigFile[]): Promise
   return {
     scannedAt: new Date().toISOString(),
     deepUsed: options.deep,
+    onlineUsed: options.online === true,
     configs,
     deep: [...deep.values()],
     findings: kept,

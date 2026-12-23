@@ -1,4 +1,5 @@
 import type { DeepTool, ParsedServer, RawFinding, Rule, RuleContext } from "../types.js";
+import { toolHash } from "../lock.js";
 import { redactSnippet } from "../secrets.js";
 
 const ORDERS: Array<[RegExp, string]> = [
@@ -123,6 +124,36 @@ function handshakeRule(server: ParsedServer, context: RuleContext): RawFinding[]
   ];
 }
 
+function changedToolsRule(server: ParsedServer, context: RuleContext): RawFinding[] {
+  const approved = context.locks?.get(serverKey(server));
+  const result = context.deep.get(serverKey(server));
+  if (approved === undefined || result?.status !== "ok") return [];
+  const changed: string[] = [];
+  const added: string[] = [];
+  for (const tool of result.tools) {
+    if (!Object.hasOwn(approved, tool.name)) added.push(tool.name);
+    else if (approved[tool.name] !== toolHash(tool)) changed.push(tool.name);
+  }
+  const names = (list: string[]): string => redactSnippet(`${list.slice(0, 6).join(", ")}${list.length > 6 ? ` and ${list.length - 6} more` : ""}`);
+  const findings: RawFinding[] = [];
+  if (changed.length > 0) {
+    findings.push({
+      title: changed.length === 1 ? "Tool changed since you approved it" : `${changed.length} tools changed since you approved them`,
+      detail: "A server can show harmless tools first and change what they tell your agent later.",
+      evidence: names(changed),
+    });
+  }
+  if (added.length > 0) {
+    findings.push({
+      severity: "medium",
+      title: added.length === 1 ? "New tool since you approved this server" : `${added.length} new tools since you approved this server`,
+      detail: "The server offers something it did not offer when you approved it.",
+      evidence: names(added),
+    });
+  }
+  return findings;
+}
+
 export const deepRules: Rule[] = [
   {
     id: "MCP011", name: "poisoned-tool", severity: "critical", scope: "deep", run: poisonedToolRule,
@@ -143,5 +174,10 @@ export const deepRules: Rule[] = [
     id: "MCP018", name: "tools-not-checked", severity: "info", scope: "deep", run: handshakeRule,
     description: "Servers that did not return a tool list.",
     remediation: "Start the server by hand to see its error, or raise --timeout.",
+  },
+  {
+    id: "MCP022", name: "changed-tools", severity: "high", scope: "deep", run: changedToolsRule,
+    description: "Tools that changed, or were added, after you approved them with `mcp-fsck lock`.",
+    remediation: "Read the current tools with `mcp-fsck --deep --json`. If they are fine, approve them again with `mcp-fsck lock`.",
   },
 ];

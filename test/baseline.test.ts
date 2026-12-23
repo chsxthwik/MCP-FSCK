@@ -48,16 +48,16 @@ describe("applyBaseline", () => {
 describe("baselineFrom", () => {
   it("emits deduped entries covering the findings", () => {
     const baseline = baselineFrom([finding(), finding()]);
-    expect(baseline.ignore).toEqual([{ rule: "MCP004", server: "fs", source: "/cfg/mcp.json" }]);
+    expect(baseline).toEqual([{ rule: "MCP004", server: "fs", source: "/cfg/mcp.json" }]);
   });
 
   it("stores project paths relative to cwd and home paths with a tilde", () => {
     const cwd = "/work/repo";
     const project = baselineFrom([finding({ source: "/work/repo/.cursor/mcp.json" })], cwd);
-    expect(project.ignore[0]!.source).toBe(".cursor/mcp.json");
+    expect(project[0]!.source).toBe(".cursor/mcp.json");
     const homePath = join(homedir(), ".cursor", "mcp.json");
     const home = baselineFrom([finding({ source: homePath })], cwd);
-    expect(home.ignore[0]!.source).toBe("~/.cursor/mcp.json");
+    expect(home[0]!.source).toBe("~/.cursor/mcp.json");
     expect(portableSource(join(cwd, "mcp.json"), cwd)).toBe("mcp.json");
   });
 });

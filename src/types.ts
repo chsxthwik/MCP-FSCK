@@ -1,3 +1,5 @@
+import type { Fetcher, PackageReport } from "./online.js";
+
 export type Severity = "critical" | "high" | "medium" | "low" | "info";
 
 export type GradeLetter = "A" | "B" | "C" | "D" | "F";
@@ -92,6 +94,19 @@ export interface ScanOptions {
   clientVersion?: string;
   /** baseline file that was applied, when one was loaded */
   baselinePath?: string;
+  /** look packages up on npm, PyPI and osv.dev */
+  online?: boolean;
+  /** replaces the network in tests */
+  fetcher?: Fetcher;
+  /** tools approved with `mcp-fsck lock` */
+  locks?: ToolLock[];
+}
+
+/** The tools one server offered when the user approved it: tool name → hash of its definition. */
+export interface ToolLock {
+  server: string;
+  source: string;
+  tools: Record<string, string>;
 }
 
 /** One suppression entry in a `.mcp-fsck.json` baseline file. */
@@ -132,6 +147,7 @@ export interface ScanSummary {
 export interface ScanResult {
   scannedAt: string;
   deepUsed: boolean;
+  onlineUsed: boolean;
   configs: ConfigFile[];
   deep: DeepResult[];
   findings: Finding[];
@@ -160,6 +176,10 @@ export interface RuleContext {
   allServers: ParsedServer[];
   /** deep-mode results, when enabled */
   deep: Map<string, DeepResult>;
+  /** registry and vulnerability lookups, with --online */
+  packages?: Map<string, PackageReport>;
+  /** approved tool hashes for servers that have a lock */
+  locks?: Map<string, Record<string, string>>;
 }
 
 export interface Rule {
@@ -167,7 +187,7 @@ export interface Rule {
   name: string;
   /** used when a finding does not set its own */
   severity: Severity;
-  scope: "static" | "deep";
+  scope: "static" | "deep" | "online";
   description: string;
   /** used when a finding does not set its own */
   remediation: string;

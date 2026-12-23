@@ -1,0 +1,40 @@
+name: Release
+
+# Pushing a tag such as v0.5.0 tests the build and attaches it to a GitHub release as one file.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Tag matches package.json and the committed build
+        run: |
+          test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+          git diff --exit-code dist
+      - name: Package
+        run: |
+          cp dist/cli.js mcp-fsck.js
+          sha256sum mcp-fsck.js > mcp-fsck.js.sha256
+          node mcp-fsck.js --version
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: mcp-fsck.js
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" mcp-fsck.js mcp-fsck.js.sha256 --title "$GITHUB_REF_NAME" --generate-notes --verify-tag

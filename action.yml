@@ -15,6 +15,9 @@ inputs:
   sarif:
     description: Also write a SARIF report to this path
     default: ""
+  online:
+    description: Set to true to look packages up on npm, PyPI and osv.dev for known vulnerabilities
+    default: "false"
 
 runs:
   using: node24

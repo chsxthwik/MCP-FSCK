@@ -10,6 +10,7 @@ function result(overrides: Partial<ScanResult> = {}): ScanResult {
   return {
     scannedAt: "2026-01-01T00:00:00.000Z",
     deepUsed: false,
+    onlineUsed: false,
     configs: [
       {
         path: "/work/mcp.json",

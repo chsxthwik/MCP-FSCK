@@ -33,7 +33,7 @@ const registryVersion: VersionLookup = async (pkg) => {
 };
 
 /** True when npm or uv is set up to fetch this package from somewhere other than npmjs.org or PyPI. */
-function hasPrivateRegistry(pkg: PackageSpec, configPath: string): boolean {
+export function hasPrivateRegistry(pkg: PackageSpec, configPath: string): boolean {
   const env = process.env;
   if (pkg.ecosystem === "pypi") return [env.UV_INDEX_URL, env.UV_DEFAULT_INDEX, env.UV_INDEX].some(Boolean);
   const scope = pkg.name.startsWith("@") ? pkg.name.split("/")[0] : undefined;

