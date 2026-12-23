@@ -24,23 +24,19 @@ That finds the configs for Claude, Cursor, VS Code, Codex, Gemini CLI and [other
 
 mcp-fsck is one JavaScript file with no dependencies. It needs Node 22.18 or newer and nothing else. It is published here on GitHub only. **It is not on npm, so a package called `mcp-fsck` there is not this project.**
 
-Download the file from the [latest release](https://github.com/chsxthwik/MCP-FSCK/releases/latest):
+Download the file:
 
 ```bash
-curl -fsSLO https://github.com/chsxthwik/MCP-FSCK/releases/latest/download/mcp-fsck.js
+curl -fsSLo mcp-fsck.js https://raw.githubusercontent.com/chsxthwik/MCP-FSCK/main/dist/cli.js
 node mcp-fsck.js
 ```
 
-Each release is built by this repository's own workflow. You can check that with the GitHub CLI:
-
-```bash
-gh attestation verify mcp-fsck.js --repo chsxthwik/MCP-FSCK
-```
+That file is built from the source in this repository, and CI fails when the two differ.
 
 Or install it as a command:
 
 ```bash
-npm install -g --allow-git=root github:chsxthwik/MCP-FSCK#v0.5.0
+npm install -g --allow-git=root github:chsxthwik/MCP-FSCK
 mcp-fsck
 ```
 
@@ -111,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: chsxthwik/MCP-FSCK@v0.5.0
+      - uses: chsxthwik/MCP-FSCK@main
 ```
 
 Findings are marked on the lines of the pull request and listed in the job summary. No code scanning setup is needed.
@@ -123,13 +119,13 @@ Findings are marked on the lines of the pull request and listed in the job summa
 | `sarif` | | Path for a SARIF report you can upload to GitHub code scanning |
 | `online` | `false` | `true` also checks packages for known vulnerabilities |
 
-To pin the action as strictly as it asks you to pin packages, replace `v0.5.0` with that release's commit hash.
+To pin the action as strictly as it asks you to pin packages, replace `main` with a commit hash.
 
 With [pre-commit](https://pre-commit.com):
 
 ```yaml
 - repo: https://github.com/chsxthwik/MCP-FSCK
-  rev: v0.5.0
+  rev: <commit hash>
   hooks:
     - id: mcp-fsck
 ```
